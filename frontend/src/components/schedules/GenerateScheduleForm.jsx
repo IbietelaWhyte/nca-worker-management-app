@@ -17,6 +17,7 @@ import {
 import { cn } from '@/lib/utils'
 import { useSubteams } from '@/hooks/useSubteams'
 import ReminderLeadTimesField from '@/components/schedules/ReminderLeadTimesField'
+import ReminderTimeFields, { reminderTimePayload } from '@/components/schedules/ReminderTimeFields'
 
 const SCOPE_OPTIONS = {
     DEPARTMENT_ONLY: 'department_only',
@@ -33,6 +34,9 @@ const defaultForm = {
     // A ladder now, not a number. One reminder the day before is the shape every existing
     // schedule already has, so it stays the default.
     reminder_days_before: [1],
+    // Filled from the server's defaults by ReminderTimeFields; null means "let the server decide".
+    reminder_hour: null,
+    reminder_timezone: null,
 }
 
 export default function GenerateScheduleForm({ departmentId, onSubmit, onCancel }) {
@@ -80,6 +84,7 @@ export default function GenerateScheduleForm({ departmentId, onSubmit, onCancel 
                 end_time: form.end_time + ':00',
                 notes: form.notes || null,
                 reminder_days_before: form.reminder_days_before,
+                ...reminderTimePayload(form),
             })
         } catch (err) {
             setError(err.response?.data?.detail ?? 'Failed to generate schedule')
@@ -226,6 +231,12 @@ export default function GenerateScheduleForm({ departmentId, onSubmit, onCancel 
                 id="reminder_days_before"
                 value={form.reminder_days_before}
                 onChange={days => setForm(prev => ({ ...prev, reminder_days_before: days }))}
+            />
+
+            <ReminderTimeFields
+                hour={form.reminder_hour}
+                timezone={form.reminder_timezone}
+                onChange={time => setForm(prev => ({ ...prev, ...time }))}
             />
 
             {/* Notes */}

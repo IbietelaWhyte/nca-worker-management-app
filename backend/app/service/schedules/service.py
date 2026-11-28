@@ -386,6 +386,8 @@ class ScheduleService:
             q.Columns.END_TIME: data.end_time.isoformat(),
             q.Columns.NOTES: data.notes,
             q.Columns.REMINDER_DAYS_BEFORE: data.reminder_days_before,
+            q.Columns.REMINDER_HOUR: data.reminder_hour,
+            q.Columns.REMINDER_TIMEZONE: data.reminder_timezone,
             # Frozen here rather than re-read on every render: the department's numbers may
             # change before this date comes round, and this rota was planned against these.
             q.Columns.MIN_WORKERS: min_workers,
@@ -1205,6 +1207,8 @@ class ScheduleService:
                 q.Columns.END_TIME: data.end_time.isoformat(),
                 q.Columns.NOTES: data.notes,
                 q.Columns.REMINDER_DAYS_BEFORE: data.reminder_days_before,
+                q.Columns.REMINDER_HOUR: data.reminder_hour,
+                q.Columns.REMINDER_TIMEZONE: data.reminder_timezone,
                 q.Columns.MIN_WORKERS: sum(g.min_workers for g in groups),
                 q.Columns.MAX_WORKERS: sum(g.max_workers for g in groups),
                 q.Columns.SPECIAL_SERVICE_NAME: special_dates.get(selection.scheduled_date),
