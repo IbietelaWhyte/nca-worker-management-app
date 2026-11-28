@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 
+from app.core.config import settings
 from app.core.exceptions import BadRequestError, ConflictError, NotFoundError, PermissionDeniedError
 from app.schemas.models import UserRole
 from app.schemas.schedules.models import (
@@ -187,6 +188,92 @@ class TestReminderLeadTimes:
     def test_rejects_more_lead_times_than_a_phone_bill_can_bear(self, mock_schedule_service):
         assert self._generate(mock_schedule_service, [1, 2, 3, 4, 5, 6]).status_code == 422
         mock_schedule_service.generate_schedule.assert_not_called()
+
+
+class TestReminderTime:
+    """When in the day a rota's reminders go out. Set at generation, so the body is the guard."""
+
+    def _generate(self, service, **fields):
+        client = make_client(role=UserRole.HOD, schedule_service=service)
+        return client.post(
+            "/api/v1/schedules/generate",
+            json={
+                "department_id": str(uuid4()),
+                "scope": "department_only",
+                "title": "Sunday Service",
+                "scheduled_date": "2026-03-15",
+                "start_time": "09:00:00",
+                "end_time": "11:00:00",
+                "reminder_days_before": [1],
+                **fields,
+            },
+        )
+
+    def test_defaults_to_the_configured_hour_and_church_zone(self, mock_schedule_service):
+        mock_schedule_service.generate_schedule.return_value = make_schedule()
+        assert self._generate(mock_schedule_service).status_code == 201
+        data = mock_schedule_service.generate_schedule.call_args.args[0]
+        assert data.reminder_hour == settings.reminder_hour
+        assert data.reminder_timezone == settings.church_timezone
+
+    @pytest.mark.parametrize("hour", [7, 21])
+    def test_accepts_the_ends_of_the_window(self, mock_schedule_service, hour):
+        mock_schedule_service.generate_schedule.return_value = make_schedule()
+        response = self._generate(mock_schedule_service, reminder_hour=hour, reminder_timezone="America/Vancouver")
+        assert response.status_code == 201
+        data = mock_schedule_service.generate_schedule.call_args.args[0]
+        assert (data.reminder_hour, data.reminder_timezone) == (hour, "America/Vancouver")
+
+    @pytest.mark.parametrize("hour", [2, 6, 22])
+    def test_refuses_an_hour_nobody_should_be_texted_at(self, mock_schedule_service, hour):
+        response = self._generate(mock_schedule_service, reminder_hour=hour)
+        assert response.status_code == 422
+        assert "between 07:00 and 21:00" in response.text
+        mock_schedule_service.generate_schedule.assert_not_called()
+
+    def test_refuses_an_unknown_timezone(self, mock_schedule_service):
+        # Postgres would refuse it too, but as a 500; this is the message a head can act on.
+        response = self._generate(mock_schedule_service, reminder_timezone="Mars/Phobos")
+        assert response.status_code == 422
+        mock_schedule_service.generate_schedule.assert_not_called()
+
+    def test_the_monthly_preview_carries_the_time_too(self, mock_schedule_service):
+        client = make_client(role=UserRole.HOD, schedule_service=mock_schedule_service)
+        response = client.post(
+            "/api/v1/schedules/generate-month/preview",
+            json={
+                "department_id": str(uuid4()),
+                "scope": "department_only",
+                "title": "Sunday Service",
+                "start_time": "09:00:00",
+                "end_time": "11:00:00",
+                "reminder_days_before": [1],
+                "reminder_hour": 22,
+                "year": 2026,
+                "month": 3,
+                "days_of_week": ["sunday"],
+            },
+        )
+        assert response.status_code == 422
+        assert "between 07:00 and 21:00" in response.text
+
+
+class TestReminderOptions:
+    def test_serves_the_window_and_defaults_from_settings(self, mock_schedule_service):
+        client = make_client(role=UserRole.HOD, schedule_service=mock_schedule_service)
+        response = client.get("/api/v1/schedules/reminder-options")
+        # A 422 here would mean GET /{schedule_id} swallowed the literal segment.
+        assert response.status_code == 200
+        assert response.json() == {
+            "earliest_hour": settings.reminder_earliest_hour,
+            "latest_hour": settings.reminder_latest_hour,
+            "default_hour": settings.reminder_hour,
+            "default_timezone": settings.church_timezone,
+        }
+
+    def test_is_for_heads_only(self, mock_schedule_service):
+        client = make_client(role=UserRole.WORKER, schedule_service=mock_schedule_service)
+        assert client.get("/api/v1/schedules/reminder-options").status_code == 403
 
 
 class TestGetWorkerAssignments:

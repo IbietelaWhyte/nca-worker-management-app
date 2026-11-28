@@ -4,6 +4,7 @@ import { useAuth } from '@/context/AuthContext'
 import AssignmentsList from '@/components/schedules/AssignmentsList'
 import WorkerPickerDialog from '@/components/schedules/WorkerPickerDialog'
 import { describeLeadTime } from '@/components/schedules/ReminderLeadTimesField'
+import { formatReminderHour } from '@/components/schedules/ReminderTimeFields'
 import { Button } from '@/components/ui/button'
 import { Alert } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -328,6 +329,9 @@ export default function ScheduleDetailPage() {
                             {reminderLadder.length === 0
                                 ? 'No reminders'
                                 : `Reminders: ${reminderLadder.map(describeLeadTime).join(', ').toLowerCase()}`}
+                            {reminderLadder.length > 0 &&
+                                schedule.reminder_hour != null &&
+                                `, from ${formatReminderHour(schedule.reminder_hour)} (${schedule.reminder_timezone})`}
                         </p>
                     </div>
                 </div>

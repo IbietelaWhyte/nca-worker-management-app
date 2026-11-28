@@ -126,7 +126,7 @@ export const FAQ_SECTIONS = [
         items: [
             {
                 question: 'When do workers actually get a text?',
-                answer: 'Once soon after the schedule is finalized (a draft texts nobody), listing every date they are on, and then once for each reminder you set on the schedule — a week out, three days out, the night before, whichever you choose. Reminders go out in the morning, and a worker with several duties due that day gets one text covering all of them. You can also set no reminders at all if your team works off the printed rota.',
+                answer: 'Once soon after the schedule is finalized (a draft texts nobody), listing every date they are on, and then once for each reminder you set on the schedule — a week out, three days out, the night before, whichever you choose. Reminders go out at the time you pick when you generate the schedule (any hour from 7am to 9pm, in the timezone you choose; 8am church time unless you change it), and a worker with several duties due that day gets one text covering all of them. You can also set no reminders at all if your team works off the printed rota.',
             },
             {
                 question: 'The app let me schedule somebody who is unavailable.',
