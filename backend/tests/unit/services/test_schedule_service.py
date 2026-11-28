@@ -69,6 +69,8 @@ def make_generate_request(**kwargs) -> ScheduleCreate:
         start_time=kwargs.get("start_time", time(9, 0)),
         end_time=kwargs.get("end_time", time(11, 0)),
         reminder_days_before=kwargs.get("reminder_days_before", [1]),
+        reminder_hour=kwargs.get("reminder_hour", 8),
+        reminder_timezone=kwargs.get("reminder_timezone", "America/Edmonton"),
     )
 
 
@@ -108,7 +110,7 @@ class TestGenerateSchedule:
         mock_schedule_repo.get_with_assignments.return_value = schedule
         mock_schedule_repo.get_assignments_for_worker.return_value = []
 
-        data = make_generate_request(department_id=dept.id)
+        data = make_generate_request(department_id=dept.id, reminder_hour=18, reminder_timezone="America/Winnipeg")
         result = service.generate_schedule(data, created_by=uuid4())
 
         assert result == schedule
@@ -116,6 +118,9 @@ class TestGenerateSchedule:
         # Verify only 2 workers were selected
         assignments_arg = mock_schedule_repo.bulk_create_assignments.call_args[0][0]
         assert len(assignments_arg) == 2
+        # The reminder time is stored on the row, like the lead times: the sweep reads it from there.
+        row = mock_schedule_repo.create.call_args[0][0]
+        assert (row["reminder_hour"], row["reminder_timezone"]) == (18, "America/Winnipeg")
 
     def test_raises_when_no_workers_in_department(
         self,
@@ -385,6 +390,8 @@ def make_month_commit_request(**kwargs) -> MonthlyScheduleCommitRequest:
         start_time=kwargs.get("start_time", time(9, 0)),
         end_time=kwargs.get("end_time", time(11, 0)),
         reminder_days_before=kwargs.get("reminder_days_before", [1]),
+        reminder_hour=kwargs.get("reminder_hour", 8),
+        reminder_timezone=kwargs.get("reminder_timezone", "America/Edmonton"),
         draft=kwargs.get("draft", False),
     )
 
@@ -603,6 +610,8 @@ class TestCommitMonthlySchedule:
                 DateSelection(scheduled_date=date(2026, 3, 1), worker_ids=[w1.id]),
                 DateSelection(scheduled_date=date(2026, 3, 8), worker_ids=[w2.id]),
             ],
+            reminder_hour=19,
+            reminder_timezone="America/Halifax",
         )
         result = service.commit_monthly_schedule(data, created_by="hod@example.com")
 
@@ -612,6 +621,8 @@ class TestCommitMonthlySchedule:
         schedule_repo.bulk_create_schedules.assert_called_once()
         schedule_repo.bulk_create_assignments.assert_called_once()
         assert len(schedule_repo.bulk_create_assignments.call_args[0][0]) == 2
+        rows = schedule_repo.bulk_create_schedules.call_args[0][0]
+        assert {(r["reminder_hour"], r["reminder_timezone"]) for r in rows} == {(19, "America/Halifax")}
 
     def test_honours_the_exact_workers_supplied(self, service, monthly_repos, mock_worker_repo, mock_department_repo):
         schedule_repo, _ = monthly_repos

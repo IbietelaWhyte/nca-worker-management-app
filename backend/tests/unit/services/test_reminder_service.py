@@ -1,8 +1,10 @@
+from datetime import datetime, timedelta
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
 
+from app.core.config import settings
 from app.core.exceptions import BadRequestError, TooManyRequestsError
 from app.repository.schedules.repository import ScheduleRepository
 from app.repository.workers.repository import WorkerRepository
@@ -226,6 +228,17 @@ class TestSendPendingNotices:
 
 
 class TestSendDueReminders:
+    def test_asks_for_what_is_due_at_the_current_instant(self, service, mock_schedule_repo):
+        # An instant, not a date: each rota is judged in its own zone by the RPC. date.today() was
+        # the server's UTC date, which is already tomorrow on a Toronto evening.
+        mock_schedule_repo.get_assignments_due_for_reminder.return_value = []
+
+        service.trigger_manually()
+
+        check_at = mock_schedule_repo.get_assignments_due_for_reminder.call_args.args[0]
+        assert isinstance(check_at, datetime)
+        assert check_at.utcoffset() == timedelta(0)
+
     def test_groups_a_workers_due_dates_into_one_message(self, service, mock_schedule_repo, mock_sms_service):
         # The reason the sweep is grouped at all. A ladder of three lead times against four
         # Sundays puts twelve rows in front of this job for one person, and twelve texts would
@@ -370,8 +383,33 @@ class TestSchedulerLifecycle:
             service.start()
             scheduler = mock_cls.return_value
             job_ids = {call.kwargs["id"] for call in scheduler.add_job.call_args_list}
-            assert job_ids == {"daily_reminders", "assignment_notices"}
+            assert job_ids == {"reminders", "assignment_notices"}
             scheduler.start.assert_called_once()
+
+    def test_the_reminder_sweep_runs_every_fifteen_minutes(self, service):
+        # Each rota picks its own hour and zone, so the job cannot run at one fixed hour: it sweeps
+        # often and the RPC decides what is due. A fixed hour with no timezone is what texted people
+        # at 2am, because APScheduler read it in the server's UTC.
+        with patch("app.service.reminders.service.BackgroundScheduler") as mock_cls:
+            service.start()
+            jobs = {call.kwargs["id"]: call.kwargs for call in mock_cls.return_value.add_job.call_args_list}
+            assert jobs["reminders"]["trigger"] == "cron"
+            assert jobs["reminders"]["minute"] == "*/15"
+            assert "hour" not in jobs["reminders"]
+
+    def test_the_prompt_sweep_runs_in_the_church_timezone(self, mock_schedule_repo, mock_sms_service):
+        service = ReminderService(
+            schedule_repo=mock_schedule_repo,
+            sms_service=mock_sms_service,
+            worker_repo=MagicMock(spec=WorkerRepository),
+            department_repo=MagicMock(),
+            prompt_service=MagicMock(),
+        )
+        with patch("app.service.reminders.service.BackgroundScheduler") as mock_cls:
+            service.start()
+            jobs = {call.kwargs["id"]: call.kwargs for call in mock_cls.return_value.add_job.call_args_list}
+            assert jobs["availability_prompts"]["timezone"] == settings.church_timezone
+            assert jobs["availability_prompts"]["hour"] == settings.reminder_hour
 
     def test_stop_shuts_down_scheduler(self, service):
         with patch("app.service.reminders.service.BackgroundScheduler") as mock_cls:

@@ -3,6 +3,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, status
 
+from app.core.config import settings
 from app.core.dependencies import (
     AdminUser,
     CurrentUser,
@@ -23,6 +24,7 @@ from app.schemas.schedules.models import (
     MonthlySchedulePreviewRequest,
     MonthlyScheduleResult,
     MonthRef,
+    ReminderOptions,
     ScheduleCreate,
     ScheduleEditResult,
     ScheduleResponse,
@@ -33,6 +35,18 @@ from app.service.schedules.service import ScheduleService
 from app.service.workers.service import WorkerService
 
 router = APIRouter(prefix="/schedules", tags=["schedules"])
+
+
+# Declared before GET /{schedule_id}, which would otherwise read "reminder-options" as a UUID and 422.
+@router.get("/reminder-options", response_model=ReminderOptions)
+def get_reminder_options(_: TokenPayload = HODUser) -> ReminderOptions:
+    """The window and defaults the generate forms offer for a rota's reminder time."""
+    return ReminderOptions(
+        earliest_hour=settings.reminder_earliest_hour,
+        latest_hour=settings.reminder_latest_hour,
+        default_hour=settings.reminder_hour,
+        default_timezone=settings.church_timezone,
+    )
 
 
 @router.get("/departments/{department_id}", response_model=list[ScheduleResponse])

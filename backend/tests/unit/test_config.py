@@ -59,3 +59,18 @@ class TestSupabaseKeys:
         with pytest.raises(ValidationError) as excinfo:
             Settings(supabase_secret_key="eyJsupersecretvalue", supabase_publishable_key=self.PUBLISHABLE)
         assert "supersecretvalue" not in str(excinfo.value)
+
+
+class TestReminderWindow:
+    """The window bounds what a head may pick, and reminder_hour is the default offered inside it."""
+
+    def test_defaults_are_consistent(self):
+        assert Settings()
+
+    def test_rejects_an_inverted_window(self):
+        with pytest.raises(ValidationError, match="reminder_hour"):
+            Settings(reminder_earliest_hour=21, reminder_latest_hour=7)
+
+    def test_rejects_a_default_outside_the_window(self):
+        with pytest.raises(ValidationError, match="reminder_hour"):
+            Settings(reminder_hour=3)
