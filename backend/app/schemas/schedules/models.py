@@ -2,9 +2,11 @@ from datetime import date, datetime, time
 from enum import StrEnum
 from typing import Annotated
 from uuid import UUID
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import AfterValidator, BaseModel, Field, computed_field, model_validator
 
+from app.core.config import settings
 from app.schemas.attendance.models import AttendanceCount
 from app.schemas.department_roles.models import DepartmentRoleResponse
 from app.schemas.departments.models import DepartmentResponse
@@ -41,6 +43,36 @@ ReminderLeadTimes = Annotated[
     list[Annotated[int, Field(ge=0, le=365)]],
     AfterValidator(_normalize_lead_times),
 ]
+
+
+def _check_reminder_hour(hour: int) -> int:
+    """Refuse an hour outside the window texts may go out in.
+
+    Read from settings at validation time rather than baked into Field bounds, so the window is the
+    one in force rather than the one at import. Postgres only checks 0-23.
+    """
+    earliest, latest = settings.reminder_earliest_hour, settings.reminder_latest_hour
+    if not earliest <= hour <= latest:
+        raise ValueError(f"Reminders can go out between {earliest:02d}:00 and {latest:02d}:00")
+    return hour
+
+
+def _check_reminder_timezone(name: str) -> str:
+    """Refuse a zone name Python does not know.
+
+    Postgres has its own guard (`is_valid_timezone`) because one bad name would fail the reminder
+    RPC for every rota; this one exists to give the head a message instead of a 500.
+    """
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValueError(f"Unknown timezone {name!r}; use a name such as America/Edmonton") from exc
+    return name
+
+
+# The local hour, in ReminderTimezone, from which a rota's reminders go out on each lead-time day.
+ReminderHour = Annotated[int, Field(ge=0, le=23), AfterValidator(_check_reminder_hour)]
+ReminderTimezone = Annotated[str, Field(min_length=1, max_length=64), AfterValidator(_check_reminder_timezone)]
 
 
 class ScopeType(StrEnum):
@@ -80,6 +112,10 @@ class Schedule(BaseModel):
     # A ladder, not a number: {7, 3, 1} is a week out, three days out and the night before. Read
     # straight from a smallint[] column, so no normalization here — the write paths validate.
     reminder_days_before: list[int]
+    # When in the day those reminders go out: from this local hour, in this zone. Defaulted to the
+    # migration's backfill so a row read before the columns exist still validates.
+    reminder_hour: int = 8
+    reminder_timezone: str = "America/Edmonton"
     # The staffing band in force when this schedule was generated, summed across its groups.
     # Frozen at generation rather than re-resolved on read: the department's numbers may change
     # before the date comes round, and this rota was planned against these. Nullable because
@@ -130,6 +166,8 @@ class ScheduleCreate(BaseModel):
     end_time: time
     notes: str | None = None
     reminder_days_before: ReminderLeadTimes
+    reminder_hour: ReminderHour = Field(default_factory=lambda: settings.reminder_hour)
+    reminder_timezone: ReminderTimezone = Field(default_factory=lambda: settings.church_timezone)
 
     @model_validator(mode="after")
     def validate_scope_fields(self) -> "ScheduleCreate":
@@ -287,6 +325,8 @@ class MonthlyScheduleBase(BaseModel):
     end_time: time
     notes: str | None = None
     reminder_days_before: ReminderLeadTimes
+    reminder_hour: ReminderHour = Field(default_factory=lambda: settings.reminder_hour)
+    reminder_timezone: ReminderTimezone = Field(default_factory=lambda: settings.church_timezone)
 
     @model_validator(mode="after")
     def validate_scope_and_times(self) -> "MonthlyScheduleBase":
@@ -417,3 +457,15 @@ class SkippedDate(BaseModel):
 class MonthlyScheduleResult(BaseModel):
     created: list[ScheduleResponse] = []
     skipped: list[SkippedDate] = []
+
+
+class ReminderOptions(BaseModel):
+    """What the generate forms may offer for a rota's reminder time.
+
+    Served rather than hard-coded in the SPA so the window lives in Settings alone.
+    """
+
+    earliest_hour: int
+    latest_hour: int
+    default_hour: int
+    default_timezone: str

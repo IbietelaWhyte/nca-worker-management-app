@@ -1,5 +1,5 @@
 from collections import defaultdict
-from datetime import date
+from datetime import datetime, timezone
 from uuid import UUID
 
 import structlog
@@ -68,16 +68,19 @@ class ReminderService:
     def start(self) -> None:
         """Start the background scheduler for automated messages.
 
-        Two jobs: the pre-service reminder sweep once a day, and the initial notice often enough
-        that being scheduled feels immediate.
+        The reminder sweep runs every 15 minutes rather than once a day, because each rota chooses
+        its own hour and zone (`schedules.reminder_hour` / `reminder_timezone`) and the RPC decides
+        which are due. Every 15 minutes rather than hourly so half-hour and 45-minute zones still
+        fire on time; sending once is guaranteed by `assignment_reminder_sends`, and a run missed
+        while the app was down is caught up by the next. The notice job runs often enough that
+        being scheduled feels immediate.
         """
         self.scheduler = BackgroundScheduler()
         self.scheduler.add_job(
             self._send_due_reminders,
             trigger="cron",
-            hour=settings.reminder_hour,
-            minute=0,
-            id="daily_reminders",
+            minute="*/15",
+            id="reminders",
             replace_existing=True,
         )
         self.scheduler.add_job(
@@ -88,20 +91,23 @@ class ReminderService:
             replace_existing=True,
         )
         if self.prompt_service:
-            # Same hour as the reminder sweep: both are "morning admin", and a worker who is
-            # both rostered and being asked for availability gets their texts together.
+            # A department-level job, so it runs at one hour in the church's zone. Without the
+            # timezone APScheduler uses the server's (UTC), which is the middle of the night here.
             self.scheduler.add_job(
                 self.prompt_service.send_due_prompts,
                 trigger="cron",
                 hour=settings.reminder_hour,
                 minute=0,
+                timezone=settings.church_timezone,
                 id="availability_prompts",
                 replace_existing=True,
             )
         self.scheduler.start()
         self.logger.info(
             "reminder_scheduler_started",
-            reminder_hour=settings.reminder_hour,
+            reminder_sweep="every 15 minutes",
+            prompt_hour=settings.reminder_hour,
+            church_timezone=settings.church_timezone,
             notice_interval_minutes=settings.notice_interval_minutes,
         )
 
@@ -204,7 +210,10 @@ class ReminderService:
     # ------------------------------------------------------------------
 
     def _send_due_reminders(self) -> int:
-        """Remind everyone whose lead time falls today, one message per worker.
+        """Remind everyone whose reminder is due now, one message per worker.
+
+        "Due" is decided per rota by the RPC: the lead time falls today in the rota's own zone and
+        its local hour has arrived.
 
         A schedule reminds at several lead times now, so the sweep is grouped exactly as the
         notice job is: three lead times across four Sundays is twelve rows for one person, and
@@ -213,9 +222,9 @@ class ReminderService:
         Returns:
             int: How many workers were reminded.
         """
-        today = date.today()
-        log = self.logger.bind(method="_send_due_reminders", date=today.isoformat())
-        due = self.schedule_repo.get_assignments_due_for_reminder(today)
+        now = datetime.now(timezone.utc)
+        log = self.logger.bind(method="_send_due_reminders", check_at=now.isoformat())
+        due = self.schedule_repo.get_assignments_due_for_reminder(now)
         if not due:
             return 0
 
@@ -293,7 +302,10 @@ class ReminderService:
     # ------------------------------------------------------------------
 
     def trigger_manually(self) -> int:
-        """Run the reminder sweep now rather than waiting for the daily job.
+        """Run the reminder sweep now rather than waiting for the next 15-minute run.
+
+        Sends exactly what the scheduled sweep would: only reminders whose rota's local hour has
+        already arrived today. A rota set for 18:00 is not reminded early by this.
 
         Returns:
             int: How many reminders were sent.

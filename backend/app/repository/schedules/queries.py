@@ -65,6 +65,8 @@ class Columns:
     SUBTEAM_ID = "subteam_id"
     NOTES = "notes"
     REMINDER_DAYS_BEFORE = "reminder_days_before"
+    REMINDER_HOUR = "reminder_hour"
+    REMINDER_TIMEZONE = "reminder_timezone"
     MIN_WORKERS = "min_workers"
     MAX_WORKERS = "max_workers"
     SPECIAL_SERVICE_ID = "special_service_id"
