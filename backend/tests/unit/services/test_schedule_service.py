@@ -1,4 +1,5 @@
 from datetime import date, datetime, time, timezone
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -1394,6 +1395,24 @@ class TestAddAssignment:
             (edit.department.name, "Sun 02 Aug at 09:00")
         ]
         mock_schedule_repo.mark_notice_sent.assert_called_once()
+
+    def test_a_department_only_add_looks_no_subteam_up(self, service, edit, mock_sms_service, mock_subteam_repo):
+        service.add_assignment(edit.schedule.id, edit.spare[0].id)
+
+        mock_subteam_repo.get_by_id.assert_not_called()
+
+    def test_the_text_names_the_subteam_they_land_in(self, service, edit, mock_sms_service, mock_subteam_repo):
+        # The subteam the add resolves is the one stamped on the row, so it is the one to name.
+        subteam = make_subteam(name="Nursery", department_id=edit.department.id)
+        mock_subteam_repo.get_by_id.return_value = subteam
+
+        with patch.object(service, "_eligible_worker", return_value=(edit.spare[0], subteam.id)):
+            service.add_assignment(edit.schedule.id, edit.spare[0].id)
+
+        mock_subteam_repo.get_by_id.assert_called_once_with(subteam.id)
+        assert mock_sms_service.send_assignment_notice.call_args.kwargs["duties"] == [
+            (f"{edit.department.name} (Nursery)", "Sun 02 Aug at 09:00")
+        ]
 
     def test_leaves_the_notice_unmarked_when_the_text_fails(self, service, edit, mock_sms_service, mock_schedule_repo):
         # Unmarked means notice_sent_at stays NULL and the ten-minute sweep retries, which is

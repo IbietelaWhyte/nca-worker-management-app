@@ -149,10 +149,11 @@ class ReminderService:
         # Deliberately not held on self: this service is long-lived under the BackgroundScheduler,
         # and a cache outliving the run would keep serving a department's old name after a rename.
         department_names: dict[UUID, str] = {}
+        subteam_names = self._subteam_names([a.id for a in due], log)
 
         notified = 0
         for worker_id, assignments in by_worker.items():
-            if self._send_notice(worker_id, assignments, department_names):
+            if self._send_notice(worker_id, assignments, department_names, subteam_names):
                 notified += 1
         log.info("notice_job_finished", notified=notified, workers=len(by_worker))
         return notified
@@ -162,6 +163,7 @@ class ReminderService:
         worker_id: UUID,
         assignments: list[AssignmentResponse],
         department_names: dict[UUID, str],
+        subteam_names: dict[UUID, str],
     ) -> bool:
         """Send one worker their notice and mark every date it covered.
 
@@ -169,6 +171,7 @@ class ReminderService:
             worker_id: The worker to notify.
             assignments: That worker's un-notified assignments, soonest first.
             department_names: Run-scoped cache of department id to name, shared across workers.
+            subteam_names: Assignment id to subteam name for this run; a missing id means no subteam.
 
         Returns:
             bool: True if the SMS was sent and the assignments marked.
@@ -184,13 +187,14 @@ class ReminderService:
             log.warning("notice_skipped_sms_blocked")
             return False
 
-        schedules = [a.schedules for a in assignments if a.schedules]
-        if not schedules:
+        scheduled = [(a.schedules, subteam_names.get(a.id)) for a in assignments if a.schedules]
+        if not scheduled:
             log.warning("notice_skipped_missing_schedule")
             return False
         # Naming the department matters most when a worker serves in more than one: "you have been
-        # scheduled for 3 dates" alone leaves them guessing which team expects them.
-        duties = [(self._department_name(s.department_id, department_names, log), self._describe(s)) for s in schedules]
+        # scheduled for 3 dates" alone leaves them guessing which team expects them. The subteam says
+        # which room or team within it.
+        duties = self._label_duties(scheduled, department_names, log)
 
         sent = self.sms_service.send_assignment_notice(
             to=worker.phone,
@@ -236,12 +240,14 @@ class ReminderService:
         # Run-scoped for the same reason as the notice sweep's: a department is fetched once, and
         # a cache held on self would keep serving its old name after a rename.
         department_names: dict[UUID, str] = {}
+        # One row per lead time, so an assignment can repeat; the repository de-duplicates.
+        subteam_names = self._subteam_names([r.assignment_id for r in due], log)
 
         reminded = 0
         for worker_id, reminders in by_worker.items():
             marks = [(r.assignment_id, r.days_before) for r in reminders]
-            schedules = [r.schedules for r in reminders if r.schedules]
-            if self._send_reminder(worker_id, reminders[0].workers, schedules, marks, department_names):
+            scheduled = [(r.schedules, subteam_names.get(r.assignment_id)) for r in reminders if r.schedules]
+            if self._send_reminder(worker_id, reminders[0].workers, scheduled, marks, department_names):
                 reminded += 1
         log.info("reminder_job_finished", reminded=reminded, workers=len(by_worker))
         return reminded
@@ -250,7 +256,7 @@ class ReminderService:
         self,
         worker_id: UUID,
         worker: WorkerResponse | None,
-        schedules: list[Schedule],
+        scheduled: list[tuple[Schedule, str | None]],
         marks: list[tuple[UUID, int]],
         department_names: dict[UUID, str],
     ) -> bool:
@@ -263,14 +269,15 @@ class ReminderService:
         Args:
             worker_id: The worker being reminded, for the log even when their record is missing.
             worker: That worker, as embedded on the due rows.
-            schedules: The duties whose reminders fall today, soonest first.
+            scheduled: (schedule, subteam name) for each duty whose reminder falls today, soonest
+                first. The name is None for a duty with no subteam.
             marks: (assignment id, lead time) pairs to record once the message is away.
             department_names: Run-scoped cache of department id to name, shared across workers.
 
         Returns:
             bool: True if the SMS was sent.
         """
-        log = self.logger.bind(method="_send_reminder", worker_id=str(worker_id), dates=len(schedules))
+        log = self.logger.bind(method="_send_reminder", worker_id=str(worker_id), dates=len(scheduled))
 
         if not worker or not worker.phone:
             log.warning("reminder_skipped_no_phone")
@@ -279,11 +286,11 @@ class ReminderService:
             # trigger_for_schedule reaches here without the RPC's filter.
             log.warning("reminder_skipped_sms_blocked")
             return False
-        if not schedules:
+        if not scheduled:
             log.warning("reminder_skipped_missing_schedule")
             return False
 
-        duties = [(self._department_name(s.department_id, department_names, log), self._describe(s)) for s in schedules]
+        duties = self._label_duties(scheduled, department_names, log)
         sent = self.sms_service.send_reminder(
             to=worker.phone,
             worker_name=f"{worker.first_name} {worker.last_name}".strip(),
@@ -357,7 +364,11 @@ class ReminderService:
         sent = 0
         for assignment in schedule.schedule_assignments:
             # One schedule, so one duty each: unique (schedule_id, worker_id) rules out a repeat.
-            if self._send_reminder(assignment.worker_id, assignment.workers, [schedule], [], department_names):
+            # get_with_assignments embeds each assignment's subteam, so no separate lookup here.
+            subteam = assignment.subteams.name if assignment.subteams else None
+            if self._send_reminder(
+                assignment.worker_id, assignment.workers, [(schedule, subteam)], [], department_names
+            ):
                 sent += 1
         log.info("schedule_reminders_finished", sent=sent, candidates=len(schedule.schedule_assignments))
         return sent
@@ -365,6 +376,45 @@ class ReminderService:
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
+
+    def _subteam_names(self, assignment_ids: list[UUID], log: structlog.stdlib.BoundLogger) -> dict[UUID, str]:
+        """Resolve the subteam of every assignment in a sweep, in one read.
+
+        A failure sends the texts without subteams rather than not at all: like the department, the
+        subteam is context on the message, and withholding the message over it would leave people
+        untold.
+
+        Args:
+            assignment_ids: Every assignment the run is about to text about.
+            log: The caller's bound logger.
+
+        Returns:
+            dict[UUID, str]: Assignment id to subteam name; empty if the lookup failed.
+        """
+        try:
+            return self.schedule_repo.get_subteam_names_for_assignments(assignment_ids)
+        except Exception as exc:
+            log.warning("subteam_lookup_failed", error=str(exc))
+            return {}
+
+    def _label_duties(
+        self,
+        scheduled: list[tuple[Schedule, str | None]],
+        department_names: dict[UUID, str],
+        log: structlog.stdlib.BoundLogger,
+    ) -> list[tuple[str, str]]:
+        """Turn (schedule, subteam name) pairs into the (label, date) pairs SMSService renders.
+
+        The label is "Department (Subteam)", so `_describe_duties` groups by both without knowing
+        subteams exist.
+        """
+        return [
+            (
+                SMSService.duty_label(self._department_name(s.department_id, department_names, log), subteam),
+                self._describe(s),
+            )
+            for s, subteam in scheduled
+        ]
 
     def _department_name(self, department_id: UUID, cache: dict[UUID, str], log: structlog.stdlib.BoundLogger) -> str:
         """Look up a department's name, remembering it for the rest of the run.

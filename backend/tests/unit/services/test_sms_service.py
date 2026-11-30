@@ -143,6 +143,52 @@ class TestReminderBody:
         assert not (set(body) - GSM7), f"non-GSM-7 characters: {sorted(set(body) - GSM7)}"
 
 
+class TestDutyLabel:
+    """The subteam rides in the label, so _describe_duties groups by department and subteam together."""
+
+    def test_adds_the_subteam_in_brackets(self):
+        assert SMSService.duty_label("Children's Church", "Nursery") == "Children's Church (Nursery)"
+
+    def test_leaves_a_department_without_a_subteam_alone(self):
+        assert SMSService.duty_label("Ushering", None) == "Ushering"
+
+    def test_a_blank_department_stays_blank_whatever_the_subteam(self):
+        # _describe_duties reads "" as "could not name the department" and drops the framing.
+        # " (Nursery)" would defeat that and print a dangling label.
+        assert SMSService.duty_label("", "Nursery") == ""
+
+
+class TestSubteamInBodies:
+    """Whole bodies, because the wording is the feature: which room, not just which team."""
+
+    def test_one_reminder_names_the_subteam(self, service):
+        label = SMSService.duty_label("Children's Church", "Nursery")
+        assert reminder_body(service, [(label, "Sun 02 Aug at 09:00")]) == (
+            "Hi Ada, a reminder that you are scheduled for Sun 02 Aug at 09:00 in Children's Church (Nursery)."
+        )
+
+    def test_dates_group_by_department_and_subteam(self, service):
+        nursery = SMSService.duty_label("Children's Church", "Nursery")
+        toddlers = SMSService.duty_label("Children's Church", "Toddlers")
+        choir = SMSService.duty_label("Choir", None)
+        body = notice_body(
+            service,
+            [
+                (nursery, "Sun 02 Aug at 09:00"),
+                (nursery, "Sun 09 Aug at 09:00"),
+                (toddlers, "Sun 16 Aug at 09:00"),
+                (choir, "Sun 23 Aug at 11:00"),
+            ],
+        )
+        assert body == (
+            "Hi Ada, you have been scheduled for 4 dates - "
+            "Children's Church (Nursery): Sun 02 Aug at 09:00, Sun 09 Aug at 09:00; "
+            "Children's Church (Toddlers): Sun 16 Aug at 09:00; "
+            "Choir: Sun 23 Aug at 11:00."
+        )
+        assert not (set(body) - GSM7), f"non-GSM-7 characters: {sorted(set(body) - GSM7)}"
+
+
 def cancellation_body(service, department_name="Ushering") -> str:
     """Send a cancellation and return the body that reached send_sms."""
     with patch.object(SMSService, "send_sms", return_value=True) as send:
