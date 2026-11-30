@@ -33,7 +33,7 @@ class DepartmentService:
             DepartmentResponse: The department data.
 
         Raises:
-            ValueError: If department not found.
+            NotFoundError: If the department does not exist.
         """
         log = self.logger.bind(method="get_department", department_id=str(department_id))
         dept = self.department_repo.get_by_id(department_id)
@@ -75,7 +75,7 @@ class DepartmentService:
             DepartmentWithWorkersResponse: Department with worker details.
 
         Raises:
-            ValueError: If department not found.
+            NotFoundError: If the department does not exist.
         """
         log = self.logger.bind(method="get_department_with_workers", department_id=str(department_id))
         dept = self.department_repo.get_with_workers(department_id)
@@ -96,7 +96,7 @@ class DepartmentService:
             DepartmentResponse: The newly created department.
 
         Raises:
-            ValueError: If department with the same name already exists.
+            ConflictError: If a department with the same name already exists.
         """
         log = self.logger.bind(method="create_department", data=data.model_dump())
         existing = self.department_repo.get_by_name(data.name)
@@ -118,7 +118,8 @@ class DepartmentService:
             DepartmentResponse: The updated department data.
 
         Raises:
-            ValueError: If department not found or update fails.
+            NotFoundError: If the department does not exist.
+            AppError: If the update fails.
         """
         log = self.logger.bind(
             method="update_department", department_id=str(department_id), data=data.model_dump(exclude_none=True)
@@ -142,7 +143,7 @@ class DepartmentService:
             department_id: Unique identifier of the department to delete.
 
         Raises:
-            ValueError: If department not found.
+            NotFoundError: If the department does not exist.
         """
         log = self.logger.bind(method="delete_department", department_id=str(department_id))
         self.get_department(department_id)
@@ -157,7 +158,7 @@ class DepartmentService:
             worker_id: Unique identifier of the worker to assign.
 
         Raises:
-            ValueError: If department not found.
+            NotFoundError: If the department does not exist.
         """
         log = self.logger.bind(method="assign_worker", department_id=str(department_id), worker_id=str(worker_id))
         self.get_department(department_id)
@@ -172,7 +173,7 @@ class DepartmentService:
             worker_id: Unique identifier of the worker to unassign.
 
         Raises:
-            ValueError: If department not found.
+            NotFoundError: If the department does not exist.
         """
         log = self.logger.bind(method="unassign_worker", department_id=str(department_id), worker_id=str(worker_id))
         self.get_department(department_id)
@@ -192,7 +193,8 @@ class DepartmentService:
             DepartmentResponse: The updated department with new HOD.
 
         Raises:
-            ValueError: If department not found or HOD assignment fails.
+            NotFoundError: If the department does not exist.
+            AppError: If the HOD assignment fails.
         """
         log = self.logger.bind(method="set_hod", department_id=str(department_id), worker_id=str(worker_id))
         self.get_department(department_id)

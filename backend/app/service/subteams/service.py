@@ -72,7 +72,7 @@ class SubteamService:
             SubteamResponse: The subteam data.
 
         Raises:
-            ValueError: If subteam not found.
+            NotFoundError: If the subteam does not exist.
         """
         log = self.logger.bind(method="get_subteam", subteam_id=str(subteam_id))
         subteam = self.subteam_repo.get_by_id(subteam_id)
@@ -91,7 +91,7 @@ class SubteamService:
             list[SubteamWithWorkersResponse]: Subteam with worker details (can be empty list).
 
         Raises:
-            ValueError: If subteam not found.
+            NotFoundError: If the subteam does not exist.
         """
         self.get_subteam(subteam_id)  # 404 for an unknown subteam rather than an empty list
         return self.subteam_repo.get_with_workers(subteam_id)
@@ -108,7 +108,7 @@ class SubteamService:
             SubteamResponse: The newly created subteam.
 
         Raises:
-            ValueError: If subteam with the same name already exists.
+            ConflictError: If a subteam with the same name already exists.
         """
         log = self.logger.bind(method="create_subteam", data=data.model_dump())
         existing = self.subteam_repo.get_by_name(data.name)
@@ -131,7 +131,8 @@ class SubteamService:
             SubteamResponse: The updated subteam data.
 
         Raises:
-            ValueError: If subteam not found or update fails.
+            NotFoundError: If the subteam does not exist.
+            AppError: If the update fails.
         """
         log = self.logger.bind(
             method="update_subteam", subteam_id=str(subteam_id), data=data.model_dump(exclude_none=True)
@@ -151,7 +152,7 @@ class SubteamService:
             subteam_id: Unique identifier of the subteam to delete.
 
         Raises:
-            ValueError: If subteam not found.
+            NotFoundError: If the subteam does not exist.
         """
         log = self.logger.bind(method="delete_subteam", subteam_id=str(subteam_id))
         self.get_subteam(subteam_id)
@@ -199,7 +200,7 @@ class SubteamService:
             worker_id: Unique identifier of the worker to unassign.
 
         Raises:
-            ValueError: If subteam not found.
+            NotFoundError: If the subteam does not exist.
         """
         log = self.logger.bind(method="unassign_worker", subteam_id=str(subteam_id), worker_id=str(worker_id))
         self.get_subteam(subteam_id)

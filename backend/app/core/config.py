@@ -87,10 +87,11 @@ class Settings(BaseSettings):
     # across rows would need a trigger.
     max_monthly_leads: int = Field(default=3, ge=1)
 
-    # Reminder scheduling (see service/reminders/service.py). Two jobs run on the background
-    # scheduler: the pre-service reminder sweep once a day, and the "you have been scheduled"
-    # notice frequently enough to feel immediate without polling hard. The notice interval is the
-    # worst-case delay between a schedule being created and its workers hearing about it.
+    # Reminder scheduling (see service/reminders/service.py). The background scheduler runs three
+    # jobs: the pre-service reminder sweep every 15 minutes (each rota picks its own hour and zone),
+    # the daily availability-prompt sweep, and the "you have been scheduled" notice, often enough to
+    # feel immediate without polling hard. The notice interval is the worst-case delay between a
+    # schedule being created and its workers hearing about it.
     #
     # reminder_hour is the default hour for a new rota's reminders (each rota stores its own hour and
     # zone, chosen by the head who generates it) and the hour of the daily availability-prompt sweep,
@@ -125,9 +126,9 @@ class Settings(BaseSettings):
     # onto a worker thread until the client gives up.
     feedback_timeout_seconds: float = Field(default=10.0, gt=0)
 
-    # How long a worker's confirmation link stays valid. This has to outlast the gap between the
-    # two messages — a month's rota is generated weeks before its reminders fire, and the same
-    # token backs both — so it is measured in days, not hours.
+    # How long a worker's availability link stays valid. The token behind it is reused rather than
+    # minted per message, so a link texted with last month's prompt still opens; hence days, not
+    # hours. (The table is still called confirmation_tokens, after the feature it outlived.)
     confirmation_token_ttl_days: int = Field(default=45, ge=1)
 
     # Attendance (see service/attendance/). An operator marks the people who turned up and then

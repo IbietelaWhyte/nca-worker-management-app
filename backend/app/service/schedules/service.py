@@ -887,10 +887,6 @@ class ScheduleService:
     def _announce_assignment(
         self, assignment_id: UUID, worker: Worker, schedule: ScheduleResponse, subteam_id: UUID | None
     ) -> list[str]:
-        # A draft texts nobody. The notice sweep reaches everyone on it once it is finalized,
-        # because the row's notice_sent_at is still NULL (a swap clears it).
-        if schedule.is_draft:
-            return []
         """Text a newly added worker straight away, and mark the notice as sent.
 
         The sweep would find this row on its own — `notice_sent_at` is NULL on a fresh or
@@ -899,6 +895,10 @@ class ScheduleService:
         left NULL so the sweep retries; that is why this raises nothing and warns about
         nothing except the one case retrying cannot fix.
         """
+        # A draft texts nobody. The notice sweep reaches everyone on it once it is finalized,
+        # because the row's notice_sent_at is still NULL (a swap clears it).
+        if schedule.is_draft:
+            return []
         name = worker.full_name
         if not worker.phone:
             return [f"{name} has no phone number, so they have not been told."]
@@ -1402,9 +1402,9 @@ class ScheduleService:
     ) -> PlanContext:
         """Preload every input `plan_month` needs, in a fixed number of queries.
 
-        Deliberately batched: the single-date path costs two availability queries and a
-        full history fetch per worker, which multiplied by a month's dates would be
-        hundreds of round-trips against a capped connection pool.
+        Deliberately batched: fetching availability and history per worker, multiplied by a
+        month's dates, would be hundreds of round-trips against a capped connection pool. Both
+        generation paths come through here, the single-date one with a one-date list.
 
         `special_dates` is passed in rather than resolved here so the caller resolves the
         window once and reuses it for the badges on screen as well as the plan.
@@ -1528,8 +1528,8 @@ class ScheduleService:
     ) -> dict[date, set[UUID]]:
         """Resolve who cannot be picked on each date, from two batched fetches.
 
-        Mirrors `_is_worker_available`: a specific-date override beats the recurring
-        weekly setting, and a worker with no record at all is available.
+        A specific-date override beats the recurring weekly setting, and a worker with no record
+        at all is available.
 
         Leave is unioned in here rather than given its own channel so the planner stays
         unchanged and pure — to it, a worker away on a date is simply one who cannot be

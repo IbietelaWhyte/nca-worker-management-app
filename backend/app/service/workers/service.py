@@ -185,7 +185,7 @@ class WorkerService:
             WorkerResponse: The worker data with roles.
 
         Raises:
-            ValueError: If worker not found.
+            NotFoundError: If the worker does not exist.
         """
         # bind the method and worker_id for better traceability in logs
         log = self.logger.bind(method="get_worker", worker_id=str(worker_id))
@@ -591,7 +591,8 @@ class WorkerService:
             WorkerResponse: The updated worker data with roles.
 
         Raises:
-            ValueError: If worker not found or update fails.
+            NotFoundError: If the worker does not exist.
+            AppError: If the update fails.
         """
         # bind the method and worker_id for better traceability in logs
         log = self.logger.bind(
@@ -669,7 +670,8 @@ class WorkerService:
             WorkerResponse: The updated worker with is_active=False.
 
         Raises:
-            ValueError: If worker not found or deactivation fails.
+            NotFoundError: If the worker does not exist.
+            AppError: If the deactivation fails.
         """
         # bind the method and worker_id for better traceability in logs
         log = self.logger.bind(method="deactivate_worker", worker_id=str(worker_id))
@@ -963,8 +965,8 @@ class WorkerService:
         """Ensure the requesting user may act on the given worker's behalf.
 
         Anyone may act on themselves; admins may act on anyone; HODs and assistant HODs may act on
-        workers in the departments they manage. Used for the things a worker owns about themselves —
-        their availability, and confirming or declining their own assignments.
+        workers in the departments they manage. Used for the things a worker owns about themselves,
+        such as their availability.
 
         The self-check comes first on purpose. Routed through the department branch, an HOD failed
         ``can_manage_worker(actor.id, actor.id)`` unless they happened to also be a member of a
