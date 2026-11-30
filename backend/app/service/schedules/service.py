@@ -386,6 +386,8 @@ class ScheduleService:
             q.Columns.END_TIME: data.end_time.isoformat(),
             q.Columns.NOTES: data.notes,
             q.Columns.REMINDER_DAYS_BEFORE: data.reminder_days_before,
+            q.Columns.REMINDER_HOUR: data.reminder_hour,
+            q.Columns.REMINDER_TIMEZONE: data.reminder_timezone,
             # Frozen here rather than re-read on every render: the department's numbers may
             # change before this date comes round, and this rota was planned against these.
             q.Columns.MIN_WORKERS: min_workers,
@@ -522,8 +524,9 @@ class ScheduleService:
             schedule_id: The rota being edited.
 
         Returns:
-            list[AssignableWorker]: Candidates fairest first - fewest dates this month, then
-                                    longest since they last served - each with those dates.
+            list[AssignableWorker]: Candidates free on the date first, then fairest first - fewest
+                                    dates this month, then longest since they last served - each
+                                    with those dates and, if they are not free, why not.
 
         Raises:
             NotFoundError: If the schedule or its department does not exist.
@@ -554,10 +557,16 @@ class ScheduleService:
             candidate.next_scheduled = min((d for d in theirs if d > on), default=None)
             candidate.month_count = sum(1 for d in theirs if (d.year, d.month) == (on.year, on.month))
 
-        # Fairest first: fewest dates this month, then longest since they last served. Somebody
-        # never scheduled leads. Name breaks ties so the order is stable between opens.
+        reasons = self._unavailable_reasons([c.worker.id for c in candidates], schedule)
+        for candidate in candidates:
+            candidate.unavailable_reason = reasons.get(candidate.worker.id)
+
+        # Free people first, then fairest first: fewest dates this month, then longest since they
+        # last served. Somebody never scheduled leads. Name breaks ties so the order is stable
+        # between opens.
         candidates.sort(
             key=lambda c: (
+                c.unavailable_reason is not None,
                 c.month_count,
                 c.last_scheduled or date.min,
                 c.worker.last_name.lower(),
@@ -620,7 +629,7 @@ class ScheduleService:
             raise
 
         warnings = self._clash_warnings(worker, schedule)
-        warnings += self._announce_assignment(assignment.id, worker, schedule)
+        warnings += self._announce_assignment(assignment.id, worker, schedule, subteam_id)
         log.info("assignment_added", assignment_id=str(assignment.id), warnings=len(warnings))
         return ScheduleEditResult(schedule=self._require_schedule(schedule_id), warnings=warnings)
 
@@ -670,7 +679,7 @@ class ScheduleService:
             raise
 
         warnings = self._clash_warnings(incoming, schedule)
-        warnings += self._announce_assignment(assignment_id, incoming, schedule)
+        warnings += self._announce_assignment(assignment_id, incoming, schedule, subteam_id)
         if outgoing:
             warnings += self._announce_cancellation(outgoing, schedule)
         log.info("assignment_worker_replaced", warnings=len(warnings))
@@ -789,7 +798,38 @@ class ScheduleService:
             warnings.append(f"{name} is already on another rota on {when}.")
         return warnings
 
-    def _announce_assignment(self, assignment_id: UUID, worker: Worker, schedule: ScheduleResponse) -> list[str]:
+    def _unavailable_reasons(self, worker_ids: list[UUID], schedule: ScheduleResponse) -> dict[UUID, str]:
+        """Why each of these workers should not normally go on this rota, for the picker.
+
+        The batched twin of `_clash_warnings`, asking the same three questions in a fixed
+        number of reads however many candidates there are. Only the first reason that applies
+        is kept: a picker row has room for one label, and any one is enough to think twice.
+        """
+        if not worker_ids:
+            return {}
+        on = schedule.scheduled_date
+        reasons: dict[UUID, str] = {}
+
+        busy = set(self.schedule_repo.get_workers_scheduled_on_date(on))
+        for worker_id in worker_ids:
+            if worker_id in busy:
+                reasons[worker_id] = "On another rota"
+
+        leads = self.monthly_lead_service.get_leads(schedule.department_id, on)
+        if leads.title:
+            for lead in leads.leads:
+                if lead.worker_id in worker_ids:
+                    reasons[lead.worker_id] = leads.title
+
+        # Last, so it wins: it is the person's own answer about the date. Leave and "cannot
+        # serve" are unioned upstream, so this cannot tell them apart.
+        for worker_id in self._build_unavailability_map(worker_ids, [on], on, on).get(on, set()):
+            reasons[worker_id] = "Unavailable or on leave"
+        return reasons
+
+    def _announce_assignment(
+        self, assignment_id: UUID, worker: Worker, schedule: ScheduleResponse, subteam_id: UUID | None
+    ) -> list[str]:
         # A draft texts nobody. The notice sweep reaches everyone on it once it is finalized,
         # because the row's notice_sent_at is still NULL (a swap clears it).
         if schedule.is_draft:
@@ -808,10 +848,11 @@ class ScheduleService:
         if worker.sms_blocked_at:
             return [_blocked_warning(name)]
 
+        label = SMSService.duty_label(self._department_name(schedule.department_id), self._subteam_name(subteam_id))
         sent = self.sms_service.send_assignment_notice(
             to=worker.phone,
             worker_name=name,
-            duties=[(self._department_name(schedule.department_id), _describe_when(schedule))],
+            duties=[(label, _describe_when(schedule))],
         )
         if sent is SendResult.BLOCKED:
             # The number is now marked, so the sweep will not retry it either.
@@ -851,6 +892,13 @@ class ScheduleService:
             self.logger.error("assignment_cancellation_failed", worker_id=str(worker.id))
             return [f"Could not text {name}. Let them know another way."]
         return []
+
+    def _subteam_name(self, subteam_id: UUID | None) -> str | None:
+        """The name of the subteam a duty is served in, for the notice text; None if it has none."""
+        if subteam_id is None:
+            return None
+        subteam = self.subteam_repo.get_by_id(subteam_id)
+        return subteam.name if subteam else None
 
     def _department_name(self, department_id: UUID) -> str:
         """The department's name for a message, or "" if it cannot be resolved.
@@ -1169,6 +1217,8 @@ class ScheduleService:
                 q.Columns.END_TIME: data.end_time.isoformat(),
                 q.Columns.NOTES: data.notes,
                 q.Columns.REMINDER_DAYS_BEFORE: data.reminder_days_before,
+                q.Columns.REMINDER_HOUR: data.reminder_hour,
+                q.Columns.REMINDER_TIMEZONE: data.reminder_timezone,
                 q.Columns.MIN_WORKERS: sum(g.min_workers for g in groups),
                 q.Columns.MAX_WORKERS: sum(g.max_workers for g in groups),
                 q.Columns.SPECIAL_SERVICE_NAME: special_dates.get(selection.scheduled_date),

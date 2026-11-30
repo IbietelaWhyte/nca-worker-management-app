@@ -269,6 +269,27 @@ class SMSService:
         return self.send_sms(to, body)
 
     @staticmethod
+    def duty_label(department: str, subteam: str | None) -> str:
+        """Name where a duty is served, e.g. "Children's Church (Nursery)".
+
+        Callers pass this as the first element of each duty pair, so `_describe_duties` groups by
+        department and subteam together without knowing subteams exist. A blank department stays
+        blank even when a subteam is known: `_describe_duties` reads a blank as "could not name the
+        department" and drops the framing, and " (Nursery)" would defeat that and print a dangling
+        label.
+
+        Args:
+            department: The department's name, or "" if it could not be resolved.
+            subteam: The subteam's name, or None for a duty with no subteam.
+
+        Returns:
+            str: The label, or "" when the department is blank.
+        """
+        if not department:
+            return ""
+        return f"{department} ({subteam})" if subteam else department
+
+    @staticmethod
     def _describe_duties(duties: list[tuple[str, str]]) -> str:
         """Render a worker's dates as an object phrase, e.g. "Sun 02 Aug at 09:00 in Ushering".
 

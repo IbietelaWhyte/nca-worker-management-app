@@ -18,6 +18,7 @@ import { useSubteams } from '@/hooks/useSubteams'
 import FinalizeDialog from './FinalizeDialog'
 import MonthPreviewTable, { groupKey } from './MonthPreviewTable'
 import ReminderLeadTimesField from './ReminderLeadTimesField'
+import ReminderTimeFields, { reminderTimePayload } from './ReminderTimeFields'
 
 const SCOPE_OPTIONS = {
     DEPARTMENT_ONLY: 'department_only',
@@ -44,6 +45,9 @@ const defaultForm = {
     // A ladder now, not a number. One reminder the day before is the shape every existing
     // schedule already has, so it stays the default.
     reminder_days_before: [1],
+    // Filled from the server's defaults by ReminderTimeFields; null means "let the server decide".
+    reminder_hour: null,
+    reminder_timezone: null,
 }
 
 /**
@@ -90,6 +94,7 @@ export default function GenerateMonthDialog({
         end_time: form.end_time + ':00',
         notes: form.notes || null,
         reminder_days_before: form.reminder_days_before,
+        ...reminderTimePayload(form),
     })
 
     const handlePreview = async e => {
@@ -423,6 +428,12 @@ export default function GenerateMonthDialog({
                 id="month-reminder"
                 value={form.reminder_days_before}
                 onChange={days => setForm(prev => ({ ...prev, reminder_days_before: days }))}
+            />
+
+            <ReminderTimeFields
+                hour={form.reminder_hour}
+                timezone={form.reminder_timezone}
+                onChange={time => setForm(prev => ({ ...prev, ...time }))}
             />
 
             {/* Notes */}

@@ -1,4 +1,5 @@
 from datetime import date, datetime, time, timezone
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
@@ -69,6 +70,8 @@ def make_generate_request(**kwargs) -> ScheduleCreate:
         start_time=kwargs.get("start_time", time(9, 0)),
         end_time=kwargs.get("end_time", time(11, 0)),
         reminder_days_before=kwargs.get("reminder_days_before", [1]),
+        reminder_hour=kwargs.get("reminder_hour", 8),
+        reminder_timezone=kwargs.get("reminder_timezone", "America/Edmonton"),
     )
 
 
@@ -108,7 +111,7 @@ class TestGenerateSchedule:
         mock_schedule_repo.get_with_assignments.return_value = schedule
         mock_schedule_repo.get_assignments_for_worker.return_value = []
 
-        data = make_generate_request(department_id=dept.id)
+        data = make_generate_request(department_id=dept.id, reminder_hour=18, reminder_timezone="America/Winnipeg")
         result = service.generate_schedule(data, created_by=uuid4())
 
         assert result == schedule
@@ -116,6 +119,9 @@ class TestGenerateSchedule:
         # Verify only 2 workers were selected
         assignments_arg = mock_schedule_repo.bulk_create_assignments.call_args[0][0]
         assert len(assignments_arg) == 2
+        # The reminder time is stored on the row, like the lead times: the sweep reads it from there.
+        row = mock_schedule_repo.create.call_args[0][0]
+        assert (row["reminder_hour"], row["reminder_timezone"]) == (18, "America/Winnipeg")
 
     def test_raises_when_no_workers_in_department(
         self,
@@ -385,6 +391,8 @@ def make_month_commit_request(**kwargs) -> MonthlyScheduleCommitRequest:
         start_time=kwargs.get("start_time", time(9, 0)),
         end_time=kwargs.get("end_time", time(11, 0)),
         reminder_days_before=kwargs.get("reminder_days_before", [1]),
+        reminder_hour=kwargs.get("reminder_hour", 8),
+        reminder_timezone=kwargs.get("reminder_timezone", "America/Edmonton"),
         draft=kwargs.get("draft", False),
     )
 
@@ -603,6 +611,8 @@ class TestCommitMonthlySchedule:
                 DateSelection(scheduled_date=date(2026, 3, 1), worker_ids=[w1.id]),
                 DateSelection(scheduled_date=date(2026, 3, 8), worker_ids=[w2.id]),
             ],
+            reminder_hour=19,
+            reminder_timezone="America/Halifax",
         )
         result = service.commit_monthly_schedule(data, created_by="hod@example.com")
 
@@ -612,6 +622,8 @@ class TestCommitMonthlySchedule:
         schedule_repo.bulk_create_schedules.assert_called_once()
         schedule_repo.bulk_create_assignments.assert_called_once()
         assert len(schedule_repo.bulk_create_assignments.call_args[0][0]) == 2
+        rows = schedule_repo.bulk_create_schedules.call_args[0][0]
+        assert {(r["reminder_hour"], r["reminder_timezone"]) for r in rows} == {(19, "America/Halifax")}
 
     def test_honours_the_exact_workers_supplied(self, service, monthly_repos, mock_worker_repo, mock_department_repo):
         schedule_repo, _ = monthly_repos
@@ -1271,6 +1283,97 @@ class TestGetAssignableWorkers:
             service.get_assignable_workers(uuid4())
 
 
+class TestAssignableWorkerAvailability:
+    """Issue #105: the picker should lead with people who can actually serve the date.
+
+    Labelled and sunk rather than removed, because picking them anyway is still allowed.
+    """
+
+    @pytest.fixture
+    def roomy(self, mock_schedule_repo, mock_worker_repo, mock_department_repo, mock_department_role_repo):
+        return EditFixture(
+            (mock_schedule_repo, mock_worker_repo, mock_department_repo, mock_department_role_repo), spare=4
+        )
+
+    def test_everybody_free_has_no_reason(self, service, edit):
+        [candidate] = service.get_assignable_workers(edit.schedule.id)
+        assert candidate.unavailable_reason is None
+
+    def test_labels_each_reason_and_lists_the_free_first(
+        self, service, roomy, mock_schedule_repo, mock_availability_repo, mock_monthly_lead_service
+    ):
+        from datetime import datetime
+
+        from app.schemas.monthly_leads.models import MonthlyLeadResponse, MonthlyLeadsResponse
+
+        marked_off, lead, elsewhere, free = roomy.spare
+        mock_availability_repo.get_for_workers.return_value = [
+            make_availability(
+                worker_id=marked_off.id,
+                availability_type=AvailabilityType.SPECIFIC_DATE,
+                specific_date=roomy.schedule.scheduled_date,
+                day_of_week=None,
+                is_available=False,
+            )
+        ]
+        mock_monthly_lead_service.get_leads.side_effect = lambda department_id, day: MonthlyLeadsResponse(
+            title="Teacher of the Month",
+            month=date(2026, 8, 1),
+            leads=[
+                MonthlyLeadResponse(
+                    id=uuid4(),
+                    department_id=department_id,
+                    worker_id=lead.id,
+                    month=date(2026, 8, 1),
+                    created_at=datetime.now(),
+                )
+            ],
+        )
+        mock_schedule_repo.get_workers_scheduled_on_date.return_value = [elsewhere.id]
+
+        assignable = service.get_assignable_workers(roomy.schedule.id)
+
+        reasons = {a.worker.id: a.unavailable_reason for a in assignable}
+        assert reasons == {
+            marked_off.id: "Unavailable or on leave",
+            lead.id: "Teacher of the Month",
+            elsewhere.id: "On another rota",
+            free.id: None,
+        }
+        assert assignable[0].worker.id == free.id
+
+    def test_being_free_outranks_fairness(self, service, roomy, mock_schedule_repo, mock_availability_repo):
+        # Somebody already on twice this month still comes before somebody who cannot come.
+        busy, marked_off = roomy.spare[0], roomy.spare[1]
+        mock_schedule_repo.get_assignment_history_for_workers.return_value = [
+            make_assignment(worker_id=busy.id, schedules=make_schedule(scheduled_date=on))
+            for on in (date(2026, 8, 9), date(2026, 8, 16))
+        ]
+        mock_availability_repo.get_for_workers.return_value = [
+            make_availability(
+                worker_id=marked_off.id,
+                availability_type=AvailabilityType.SPECIFIC_DATE,
+                specific_date=roomy.schedule.scheduled_date,
+                day_of_week=None,
+                is_available=False,
+            )
+        ]
+
+        ids = [a.worker.id for a in service.get_assignable_workers(roomy.schedule.id)]
+
+        assert ids.index(busy.id) < ids.index(marked_off.id)
+        assert ids[-1] == marked_off.id
+
+    def test_a_fixed_number_of_reads_however_many_candidates(
+        self, service, roomy, mock_schedule_repo, mock_availability_repo, mock_leave_repo
+    ):
+        service.get_assignable_workers(roomy.schedule.id)
+
+        mock_availability_repo.get_for_workers.assert_called_once()
+        mock_leave_repo.get_for_workers.assert_called_once()
+        mock_schedule_repo.get_workers_scheduled_on_date.assert_called_once()
+
+
 class TestAddAssignment:
     def test_adds_a_worker_and_stamps_their_role(self, service, edit, mock_schedule_repo, mock_department_role_repo):
         role = make_department_role(department_id=edit.department.id)
@@ -1292,6 +1395,24 @@ class TestAddAssignment:
             (edit.department.name, "Sun 02 Aug at 09:00")
         ]
         mock_schedule_repo.mark_notice_sent.assert_called_once()
+
+    def test_a_department_only_add_looks_no_subteam_up(self, service, edit, mock_sms_service, mock_subteam_repo):
+        service.add_assignment(edit.schedule.id, edit.spare[0].id)
+
+        mock_subteam_repo.get_by_id.assert_not_called()
+
+    def test_the_text_names_the_subteam_they_land_in(self, service, edit, mock_sms_service, mock_subteam_repo):
+        # The subteam the add resolves is the one stamped on the row, so it is the one to name.
+        subteam = make_subteam(name="Nursery", department_id=edit.department.id)
+        mock_subteam_repo.get_by_id.return_value = subteam
+
+        with patch.object(service, "_eligible_worker", return_value=(edit.spare[0], subteam.id)):
+            service.add_assignment(edit.schedule.id, edit.spare[0].id)
+
+        mock_subteam_repo.get_by_id.assert_called_once_with(subteam.id)
+        assert mock_sms_service.send_assignment_notice.call_args.kwargs["duties"] == [
+            (f"{edit.department.name} (Nursery)", "Sun 02 Aug at 09:00")
+        ]
 
     def test_leaves_the_notice_unmarked_when_the_text_fails(self, service, edit, mock_sms_service, mock_schedule_repo):
         # Unmarked means notice_sent_at stays NULL and the ten-minute sweep retries, which is

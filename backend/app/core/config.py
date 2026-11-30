@@ -92,7 +92,14 @@ class Settings(BaseSettings):
     # scheduler: the pre-service reminder sweep once a day, and the "you have been scheduled"
     # notice frequently enough to feel immediate without polling hard. The notice interval is the
     # worst-case delay between a schedule being created and its workers hearing about it.
+    #
+    # reminder_hour is the default hour for a new rota's reminders (each rota stores its own hour and
+    # zone, chosen by the head who generates it) and the hour of the daily availability-prompt sweep,
+    # which runs in church_timezone. The earliest/latest pair is the window a head may choose from,
+    # so nobody can schedule a text for the middle of the night.
     reminder_hour: int = Field(default=8, ge=0, le=23)
+    reminder_earliest_hour: int = Field(default=7, ge=0, le=23)
+    reminder_latest_hour: int = Field(default=21, ge=0, le=23)
     notice_interval_minutes: int = Field(default=10, ge=1, le=1440)
 
     # In-app feedback (see service/feedback/service.py). Both credentials default to None, and
@@ -148,10 +155,10 @@ class Settings(BaseSettings):
     # now() against a 09:00 Toronto service would make the entire rota four hours late. Validated
     # below so a typo fails to boot rather than at the first check-in.
     #
-    # Note the same latent problem exists in reminder_hour, whose APScheduler cron runs on the
-    # system zone. That is pre-existing and untouched here; this setting is where it should be
-    # fixed when somebody does.
-    church_timezone: str = "America/Toronto"
+    # It is also the zone the availability-prompt cron runs in, and the default zone offered for a
+    # new rota's reminders. Before both were pinned to it, the crons ran in the server's UTC and
+    # texted people at 2-3am.
+    church_timezone: str = "America/Edmonton"
 
     @model_validator(mode="after")
     def _check_church_timezone(self) -> "Settings":
@@ -164,8 +171,22 @@ class Settings(BaseSettings):
             ZoneInfo(self.church_timezone)
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError(
-                f"church_timezone must be an IANA zone name such as America/Toronto (got {self.church_timezone!r})"
+                f"church_timezone must be an IANA zone name such as America/Edmonton (got {self.church_timezone!r})"
             ) from exc
+        return self
+
+    @model_validator(mode="after")
+    def _check_reminder_window(self) -> "Settings":
+        """Fail fast if the reminder window is inverted or leaves out the default hour.
+
+        Raises:
+            ValueError: If reminder_earliest_hour <= reminder_hour <= reminder_latest_hour does not hold.
+        """
+        if not self.reminder_earliest_hour <= self.reminder_hour <= self.reminder_latest_hour:
+            raise ValueError(
+                "reminder_hour must lie within reminder_earliest_hour..reminder_latest_hour "
+                f"(got {self.reminder_hour} outside {self.reminder_earliest_hour}..{self.reminder_latest_hour})"
+            )
         return self
 
     @model_validator(mode="after")

@@ -14,6 +14,9 @@ export const getSchedule = scheduleId => apiClient.get(`/schedules/${scheduleId}
 
 export const generateSchedule = data => apiClient.post('/schedules/generate', data)
 
+// The hour window and default zone the generate forms offer for a rota's reminders.
+export const getReminderOptions = () => apiClient.get('/schedules/reminder-options')
+
 // Plans a whole month without saving anything — the HOD reviews the result first.
 export const previewMonthlySchedule = data =>
     apiClient.post('/schedules/generate-month/preview', data)

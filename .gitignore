@@ -38,3 +38,8 @@ node_modules/
 
 # Supabase branch files
 supabase/.branches/
+
+# Supabase CLI state written by `supabase link` / `supabase start`. linked-project.json names the
+# linked project and start-secrets/ holds the local stack's generated secrets; neither belongs in git.
+supabase/.temp/linked-project.json
+supabase/.temp/start-secrets/

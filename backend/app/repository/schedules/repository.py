@@ -705,6 +705,39 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
         log.info("attendance_marked_absent", marked=marked)
         return marked
 
+    def get_subteam_names_for_assignments(self, assignment_ids: list[UUID]) -> dict[UUID, str]:
+        """Resolve the subteam each assignment is served in, for the notification texts.
+
+        One read for a whole sweep. The notice and reminder RPCs return `row_to_json(s)` and so
+        cannot carry the embed; fetching it here avoids changing their return types.
+
+        Args:
+            assignment_ids: The assignments about to be texted about. Repeats are harmless.
+
+        Returns:
+            dict[UUID, str]: Assignment id to subteam name. The assignment's own subteam wins over
+                the rota's; an assignment with neither is left out.
+        """
+        if not assignment_ids:
+            return {}
+        log = self.logger.bind(method="get_subteam_names_for_assignments", count=len(assignment_ids))
+        response = (
+            self.client.table(q.ASSIGNMENTS_TABLE)
+            .select(q.SELECT_ASSIGNMENT_SUBTEAM_NAMES)
+            .in_(q.AssignmentColumns.ID, sorted({str(i) for i in assignment_ids}))
+            .execute()
+        )
+        data = response.data if isinstance(response.data, list) else []
+        names: dict[UUID, str] = {}
+        for row in data:
+            if not isinstance(row, dict):
+                continue
+            name = _embedded_name(row.get("subteams")) or _embedded_name(_embedded(row.get("schedules"), "subteams"))
+            if name:
+                names[UUID(str(row["id"]))] = name
+        log.debug("fetched_assignment_subteam_names", named=len(names))
+        return names
+
     def clear_absences(self, assignment_ids: list[UUID]) -> int:
         """Erase the absences on a batch of duties, leaving check-ins alone.
 
@@ -902,25 +935,27 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
             log.debug("no_assignments_to_delete")
         return deleted
 
-    def get_assignments_due_for_reminder(self, reminder_date: date) -> list[DueReminder]:
+    def get_assignments_due_for_reminder(self, check_at: datetime) -> list[DueReminder]:
         """
-        Retrieve every reminder falling due on a specific date.
+        Retrieve every reminder due at a given instant.
 
         A schedule carries a ladder of lead times, so a row here is one (assignment, lead time)
         pair rather than an assignment: the same duty appears once for each entry in the ladder
-        whose date lands on `reminder_date`, and each is recorded separately once sent. Pairs
-        already recorded in `assignment_reminder_sends` are excluded by the function itself.
+        whose date is today in the schedule's own `reminder_timezone`, once its local hour has
+        reached `reminder_hour`. That judgement is per schedule, which is why the function is
+        given an instant rather than a date. Pairs already recorded in `assignment_reminder_sends`
+        are excluded by the function itself.
 
         Args:
-            reminder_date (date): The date for which to retrieve reminders now due.
+            check_at (datetime): The current instant. Must be timezone-aware.
         Returns:
             list[DueReminder]: Due (assignment, lead time) pairs, ordered by worker so the caller
                 can group a person's duties into a single message.
         """
-        log = self.logger.bind(method="get_assignments_due_for_reminder", reminder_date=reminder_date.isoformat())
+        log = self.logger.bind(method="get_assignments_due_for_reminder", check_at=check_at.isoformat())
         # We will be calling the database function directly here since the logic is complex and involves a join
         response = self.client.rpc(
-            q.FUNCTION_GET_ASSIGNMENTS_DUE_FOR_REMINDER, {"check_date": reminder_date.isoformat()}
+            q.FUNCTION_GET_ASSIGNMENTS_DUE_FOR_REMINDER, {"check_at": check_at.isoformat()}
         ).execute()
         data = response.data if isinstance(response.data, list) else []
         reminders = [DueReminder.model_validate(row) for row in data]
@@ -1008,3 +1043,14 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
         written = len(response.data or [])
         log.info("reminders_marked_sent", written=written)
         return written
+
+
+def _embedded(value: Any, key: str) -> Any:
+    """Read `key` from a PostgREST embed, which is a dict or null."""
+    return value.get(key) if isinstance(value, dict) else None
+
+
+def _embedded_name(value: Any) -> str | None:
+    """The `name` of a PostgREST embed, or None if the embed is null or nameless."""
+    name = _embedded(value, "name")
+    return name if isinstance(name, str) and name else None
