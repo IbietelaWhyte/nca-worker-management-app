@@ -18,7 +18,11 @@ const AVAILABLE_ROLES = [
     { value: 'admin', label: 'Administrator', description: 'Full system access' },
 ]
 
-export default function RoleEditor({ workerId, workerName, currentUserRole, onClose, onSuccess }) {
+/**
+ * Edit a worker's app roles. Admins only: WorkersPage mounts it for admins alone, and the backend
+ * refuses a head changing anybody who holds admin or hod.
+ */
+export default function RoleEditor({ workerId, workerName, onClose, onSuccess }) {
     const { departments, loading: loadingDepartments } = useDepartments()
     const [roles, setRoles] = useState([])
     // Departments the worker manages as assistant HOD. The assistant_hod role alone grants no
@@ -27,14 +31,6 @@ export default function RoleEditor({ workerId, workerName, currentUserRole, onCl
     const [loading, setLoading] = useState(true)
     const [saving, setSaving] = useState(false)
     const [error, setError] = useState(null)
-
-    // Filter roles based on current user's permissions
-    const availableRoles =
-        currentUserRole === 'admin'
-            ? AVAILABLE_ROLES
-            : AVAILABLE_ROLES.filter(
-                  role => role.value === 'worker' || role.value === 'assistant_hod'
-              )
 
     const loadRoles = useCallback(async () => {
         setLoading(true)
@@ -126,14 +122,12 @@ export default function RoleEditor({ workerId, workerName, currentUserRole, onCl
             <div>
                 <Label className="text-base">Manage roles for {workerName}</Label>
                 <p className="text-xs text-muted-foreground mt-1">
-                    {currentUserRole === 'admin'
-                        ? 'Select one or more roles. Workers can have multiple roles.'
-                        : 'You can assign Worker and Assistant HOD roles only.'}
+                    Select one or more roles. Workers can have multiple roles.
                 </p>
             </div>
 
             <div className="space-y-3">
-                {availableRoles.map(role => (
+                {AVAILABLE_ROLES.map(role => (
                     <div
                         key={role.value}
                         className="flex items-start space-x-3 rounded-lg border p-3 hover:bg-accent/50 transition-colors"

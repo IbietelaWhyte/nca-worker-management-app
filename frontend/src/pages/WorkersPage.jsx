@@ -169,7 +169,9 @@ function WorkerActionsMenu({
                     <Pencil size={14} className="mr-2" />
                     Edit
                 </DropdownMenuItem>
-                {isDepartmentHead && (
+                {/* Admins only: the role dialog below mounts for admins alone, so a head saw an item
+                    that opened nothing. */}
+                {isAdmin && (
                     <DropdownMenuItem onClick={() => onRoles(worker)}>
                         <Shield size={14} className="mr-2" />
                         Roles
@@ -244,7 +246,7 @@ function RoleBadges({ roles }) {
 
 export default function WorkersPage() {
     const navigate = useNavigate()
-    const { isAdmin, isDepartmentHead, role } = useAuth()
+    const { isAdmin, isDepartmentHead } = useAuth()
     const list = useListParams(['department', 'role', 'status'])
     const { department, role: roleFilter, status } = list.filters
     const filterParams = {
@@ -713,7 +715,6 @@ export default function WorkersPage() {
                             <RoleEditor
                                 workerId={editingRoles.id}
                                 workerName={`${editingRoles.first_name} ${editingRoles.last_name}`}
-                                currentUserRole={role}
                                 onClose={handleCloseRoleDialog}
                                 onSuccess={handleRoleUpdateSuccess}
                             />
