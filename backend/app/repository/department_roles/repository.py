@@ -73,8 +73,8 @@ class DepartmentRoleRepository(BaseRepository[DepartmentRoleResponse]):
     def get_role_ids_for_department(self, department_id: UUID) -> dict[UUID, UUID]:
         """Every member's standing role in a department, in one round-trip.
 
-        The batched form of `get_role_for_worker_in_department`, for the planner, which needs
-        every worker's role to fill role requirements and cannot afford a query per worker.
+        Batched for the planner and assignment auto-fill, which need every worker's role and
+        cannot afford a query per worker.
 
         Args:
             department_id (UUID): The department to read.
@@ -167,37 +167,3 @@ class DepartmentRoleRepository(BaseRepository[DepartmentRoleResponse]):
         else:
             log.debug("no_role_assignment_to_remove")
         return success
-
-    def get_role_for_worker_in_department(self, worker_id: UUID, department_id: UUID) -> DepartmentRoleResponse | None:
-        """
-        Retrieve the worker's standing role within a given department.
-
-        Reads the department_role_id on the worker_departments association and returns the
-        embedded role. Used to auto-fill an assignment's role at schedule generation.
-
-        Args:
-            worker_id (UUID): The unique identifier of the worker.
-            department_id (UUID): The unique identifier of the department.
-
-        Returns:
-            DepartmentRoleResponse | None: The worker's role in the department, or None if unset.
-        """
-        log = self.logger.bind(
-            method="get_role_for_worker_in_department", worker_id=str(worker_id), department_id=str(department_id)
-        )
-        response = (
-            self.client.table(q.JUNCTION_TABLE)
-            .select(f"{q.TABLE}(*)")
-            .eq(q.JunctionColumns.WORKER_ID, str(worker_id))
-            .eq(q.JunctionColumns.DEPARTMENT_ID, str(department_id))
-            .maybe_single()
-            .execute()
-        )
-        if not response or not response.data:
-            log.debug("no_role_for_worker_in_department")
-            return None
-        data = cast(dict[str, Any], response.data)
-        role_data = data.get(q.TABLE)
-        role = self._to_model(role_data) if role_data else None
-        log.debug("fetched_role_for_worker_in_department", role_id=str(role.id) if role else None)
-        return role

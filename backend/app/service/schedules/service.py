@@ -1,6 +1,7 @@
 import calendar
 from dataclasses import dataclass
 from datetime import date
+from typing import Any
 from uuid import UUID
 
 from postgrest.exceptions import APIError
@@ -10,6 +11,7 @@ from app.core.logging import get_logger
 from app.repository.availabilities.repository import AvailabilityRepository
 from app.repository.department_roles.repository import DepartmentRoleRepository
 from app.repository.departments.repository import DepartmentRepository
+from app.repository.repository import UNIQUE_VIOLATION
 from app.repository.schedules import queries as q
 from app.repository.schedules.repository import ScheduleRepository
 from app.repository.subteams.repository import SubteamRepository
@@ -45,14 +47,11 @@ from app.schemas.workers.models import Worker, WorkerResponse
 from app.service.monthly_leads.service import MonthlyLeadService
 from app.service.schedules.planner import ORDINARY, GroupContext, PlanContext, RoleQuota, plan_month
 from app.service.sms.service import SendResult, SMSService
+from app.service.special_services.rules import db_day_of_week
 from app.service.special_services.service import SpecialServiceService
 from app.service.subteams.service import staffing_band
 
 logger = get_logger(__name__)
-
-# Postgres unique_violation — raised by the partial unique indexes on schedules when a
-# concurrent request claims a date between preview and commit.
-UNIQUE_VIOLATION = "23505"
 
 
 @dataclass
@@ -87,6 +86,16 @@ def _scope_description(scope: ScopeType) -> str:
     }.get(scope, "scope")
 
 
+@dataclass(frozen=True)
+class _Conflicts:
+    """What `_conflicts` found for one date: who is busy elsewhere, who is the month's lead, who is away."""
+
+    busy: set[UUID]
+    lead_ids: set[UUID]
+    lead_title: str | None
+    unavailable: set[UUID]
+
+
 def _subteam_for_assignment(
     subteams: dict[UUID, UUID | None], worker_id: UUID, schedule_subteam_id: str | None
 ) -> str | None:
@@ -99,6 +108,53 @@ def _subteam_for_assignment(
         return schedule_subteam_id
     resolved = subteams[worker_id]
     return str(resolved) if resolved else None
+
+
+def _schedule_row(
+    data: ScheduleCreate | MonthlyScheduleCommitRequest,
+    *,
+    scheduled_date: date,
+    subteam_id: str | None,
+    min_workers: int,
+    max_workers: int,
+    special_service_name: str | None,
+    created_by: UUID,
+) -> dict[str, Any]:
+    """The `schedules` row both generators insert, single-date and monthly.
+
+    The band and the special-service name are frozen here rather than re-read on every render:
+    the department's numbers may change before this date comes round, and the name has to survive
+    a rename and the rule being deleted, because it is what the fairness tally counts and the
+    export prints.
+    """
+    return {
+        q.Columns.DEPARTMENT_ID: str(data.department_id),
+        q.Columns.SUBTEAM_ID: subteam_id,
+        q.Columns.TITLE: data.title,
+        q.Columns.SCHEDULED_DATE: scheduled_date.isoformat(),
+        q.Columns.START_TIME: data.start_time.isoformat(),
+        q.Columns.END_TIME: data.end_time.isoformat(),
+        q.Columns.NOTES: data.notes,
+        q.Columns.REMINDER_DAYS_BEFORE: data.reminder_days_before,
+        q.Columns.REMINDER_HOUR: data.reminder_hour,
+        q.Columns.REMINDER_TIMEZONE: data.reminder_timezone,
+        q.Columns.MIN_WORKERS: min_workers,
+        q.Columns.MAX_WORKERS: max_workers,
+        q.Columns.SPECIAL_SERVICE_NAME: special_service_name,
+        q.Columns.CREATED_BY: str(created_by),
+    }
+
+
+def _assignment_row(
+    schedule_id: UUID, worker_id: UUID, subteam_id: UUID | str | None, role_id: UUID | None
+) -> dict[str, Any]:
+    """One `schedule_assignments` row, as generation and a hand-made add both insert it."""
+    return {
+        q.AssignmentColumns.SCHEDULE_ID: str(schedule_id),
+        q.AssignmentColumns.WORKER_ID: str(worker_id),
+        q.AssignmentColumns.SUBTEAM_ID: str(subteam_id) if subteam_id else None,
+        q.AssignmentColumns.DEPARTMENT_ROLE_ID: str(role_id) if role_id else None,
+    }
 
 
 def _scope_of(schedule: ScheduleResponse) -> ScopeType:
@@ -160,9 +216,7 @@ def _dates_in_month(year: int, month: int, days_of_week: list[DayOfWeek]) -> lis
     wanted = {day.to_number() for day in days_of_week}
     last_day = _last_day_of_month(year, month).day
     return [
-        candidate
-        for day in range(1, last_day + 1)
-        if ((candidate := date(year, month, day)).weekday() + 1) % 7 in wanted
+        candidate for day in range(1, last_day + 1) if db_day_of_week(candidate := date(year, month, day)) in wanted
     ]
 
 
@@ -236,7 +290,11 @@ class ScheduleService:
         self.logger = logger.bind(service="ScheduleService")
 
     def get_schedule(self, schedule_id: UUID) -> ScheduleResponse:
-        # bind the method and schedule_id for better traceability in logs
+        """The schedule with its assignments, or `NotFoundError`.
+
+        The edit paths call this again after every write: the caller replaces its whole copy of the
+        schedule, and a PostgREST write returns base-table columns with none of the embeds it renders.
+        """
         log = self.logger.bind(method="get_schedule", schedule_id=str(schedule_id))
         schedule = self.schedule_repo.get_with_assignments(schedule_id)
         if not schedule:
@@ -377,27 +435,17 @@ class ScheduleService:
         # Only SUBTEAM scope pins the schedule to a subteam; the others are department-level.
         schedule_subteam_id = str(data.subteam_id) if data.scope == ScopeType.SUBTEAM else None
 
-        schedule_data = {
-            q.Columns.DEPARTMENT_ID: str(data.department_id),
-            q.Columns.SUBTEAM_ID: schedule_subteam_id,
-            q.Columns.TITLE: data.title,
-            q.Columns.SCHEDULED_DATE: scheduled_date.isoformat(),
-            q.Columns.START_TIME: data.start_time.isoformat(),
-            q.Columns.END_TIME: data.end_time.isoformat(),
-            q.Columns.NOTES: data.notes,
-            q.Columns.REMINDER_DAYS_BEFORE: data.reminder_days_before,
-            q.Columns.REMINDER_HOUR: data.reminder_hour,
-            q.Columns.REMINDER_TIMEZONE: data.reminder_timezone,
-            # Frozen here rather than re-read on every render: the department's numbers may
-            # change before this date comes round, and this rota was planned against these.
-            q.Columns.MIN_WORKERS: min_workers,
-            q.Columns.MAX_WORKERS: max_workers,
-            # Snapshot, not a link: the name has to survive a rename and the rule being
-            # deleted, because it is what the fairness tally counts and the export prints.
-            q.Columns.SPECIAL_SERVICE_NAME: special_dates.get(scheduled_date),
-            q.Columns.CREATED_BY: str(created_by_user.id),
-        }
-        schedule = self.schedule_repo.create(schedule_data)
+        schedule = self.schedule_repo.create(
+            _schedule_row(
+                data,
+                scheduled_date=scheduled_date,
+                subteam_id=schedule_subteam_id,
+                min_workers=min_workers,
+                max_workers=max_workers,
+                special_service_name=special_dates.get(scheduled_date),
+                created_by=created_by_user.id,
+            )
+        )
 
         # Auto-fill each assignment's role from the worker's standing department role.
         # The HOD can override an individual assignment's role later via update_assignment_role.
@@ -405,13 +453,13 @@ class ScheduleService:
         log.info("worker_roles_resolved", count=len(worker_roles))
 
         assignments = [
-            {
-                "schedule_id": str(schedule.id),
-                "worker_id": str(worker.id),
+            _assignment_row(
+                schedule.id,
+                worker.id,
                 # The group already told us which subteam each worker fills.
-                "subteam_id": _subteam_for_assignment(selected_subteams, worker.id, schedule_subteam_id),
-                "department_role_id": str(role.id) if (role := worker_roles.get(worker.id)) else None,
-            }
+                _subteam_for_assignment(selected_subteams, worker.id, schedule_subteam_id),
+                role.id if (role := worker_roles.get(worker.id)) else None,
+            )
             for worker in selected
         ]
         self.schedule_repo.bulk_create_assignments(assignments)
@@ -468,10 +516,7 @@ class ScheduleService:
             department_role_id=str(department_role_id) if department_role_id else None,
         )
 
-        assignment = self.schedule_repo.get_assignment_by_id(assignment_id)
-        if not assignment:
-            log.warning("assignment_not_found")
-            raise NotFoundError(f"Assignment {assignment_id} not found")
+        assignment = self.get_assignment(assignment_id)
 
         if department_role_id is not None:
             schedule = self.schedule_repo.get_by_id(assignment.schedule_id)
@@ -531,7 +576,7 @@ class ScheduleService:
         Raises:
             NotFoundError: If the schedule or its department does not exist.
         """
-        schedule = self._require_schedule(schedule_id)
+        schedule = self.get_schedule(schedule_id)
         taken = {a.worker_id for a in schedule.schedule_assignments}
         groups = self._resolve_scope_groups(schedule.department_id, _scope_of(schedule), schedule.subteam_id)
         candidates = [
@@ -595,7 +640,7 @@ class ScheduleService:
             ConflictError: If they are already on it, or it is already at its maximum.
         """
         log = self.logger.bind(method="add_assignment", schedule_id=str(schedule_id), worker_id=str(worker_id))
-        schedule = self._require_schedule(schedule_id)
+        schedule = self.get_schedule(schedule_id)
 
         if any(a.worker_id == worker_id for a in schedule.schedule_assignments):
             raise ConflictError("That worker is already on this rota.")
@@ -614,12 +659,7 @@ class ScheduleService:
 
         try:
             assignment = self.schedule_repo.create_assignment(
-                {
-                    q.AssignmentColumns.SCHEDULE_ID: str(schedule_id),
-                    q.AssignmentColumns.WORKER_ID: str(worker_id),
-                    q.AssignmentColumns.SUBTEAM_ID: str(subteam_id) if subteam_id else None,
-                    q.AssignmentColumns.DEPARTMENT_ROLE_ID: str(role.id) if role else None,
-                }
+                _assignment_row(schedule_id, worker_id, subteam_id, role.id if role else None)
             )
         except APIError as error:
             # unique (schedule_id, worker_id). The pre-check above catches this in every
@@ -631,7 +671,7 @@ class ScheduleService:
         warnings = self._clash_warnings(worker, schedule)
         warnings += self._announce_assignment(assignment.id, worker, schedule, subteam_id)
         log.info("assignment_added", assignment_id=str(assignment.id), warnings=len(warnings))
-        return ScheduleEditResult(schedule=self._require_schedule(schedule_id), warnings=warnings)
+        return ScheduleEditResult(schedule=self.get_schedule(schedule_id), warnings=warnings)
 
     def replace_assignment_worker(self, assignment_id: UUID, worker_id: UUID) -> ScheduleEditResult:
         """Swap one worker out of a duty and another in.
@@ -664,7 +704,7 @@ class ScheduleService:
         if worker_id == assignment.worker_id:
             raise ConflictError("That worker already holds this duty.")
 
-        schedule = self._require_schedule(assignment.schedule_id)
+        schedule = self.get_schedule(assignment.schedule_id)
         if any(a.worker_id == worker_id for a in schedule.schedule_assignments):
             raise ConflictError("That worker is already on this rota.")
 
@@ -683,7 +723,7 @@ class ScheduleService:
         if outgoing:
             warnings += self._announce_cancellation(outgoing, schedule)
         log.info("assignment_worker_replaced", warnings=len(warnings))
-        return ScheduleEditResult(schedule=self._require_schedule(schedule.id), warnings=warnings)
+        return ScheduleEditResult(schedule=self.get_schedule(schedule.id), warnings=warnings)
 
     def remove_assignment(self, assignment_id: UUID) -> ScheduleEditResult:
         """Take a worker off a rota and tell them.
@@ -707,7 +747,7 @@ class ScheduleService:
             log.warning("assignment_not_found")
             raise NotFoundError(f"Assignment {assignment_id} not found")
 
-        schedule = self._require_schedule(assignment.schedule_id)
+        schedule = self.get_schedule(assignment.schedule_id)
         worker = assignment.workers
 
         self.schedule_repo.delete_assignment(assignment_id)
@@ -720,22 +760,11 @@ class ScheduleService:
         if worker:
             warnings += self._announce_cancellation(worker, schedule)
         log.info("assignment_removed", remaining=remaining, warnings=len(warnings))
-        return ScheduleEditResult(schedule=self._require_schedule(schedule.id), warnings=warnings)
+        return ScheduleEditResult(schedule=self.get_schedule(schedule.id), warnings=warnings)
 
     # ----------------------------------------------------------------
     # Edit helpers
     # ----------------------------------------------------------------
-
-    def _require_schedule(self, schedule_id: UUID) -> ScheduleResponse:
-        """The schedule with its assignments, or `NotFoundError`.
-
-        Read again after every write: the caller replaces its whole copy of the schedule, and
-        a PostgREST write returns base-table columns with none of the embeds it renders.
-        """
-        schedule = self.schedule_repo.get_with_assignments(schedule_id)
-        if not schedule:
-            raise NotFoundError(f"Schedule {schedule_id} not found")
-        return schedule
 
     def _eligible_worker(self, schedule: ScheduleResponse, worker_id: UUID) -> tuple[Worker, UUID | None]:
         """Check a worker may serve on this rota, and say which subteam they would fill.
@@ -766,7 +795,7 @@ class ScheduleService:
                 if candidate.id == worker_id:
                     return candidate, group.subteam.id if group.subteam else None
 
-        name = f"{worker_record.first_name} {worker_record.last_name}".strip()
+        name = worker_record.full_name
         raise BadRequestError(f"{name} is not an active member of this {_scope_description(scope)}.")
 
     def _clash_warnings(self, worker: Worker, schedule: ScheduleResponse) -> list[str]:
@@ -776,25 +805,19 @@ class ScheduleService:
         usually doing it having already spoken to them, and the app is not in a position to
         overrule that conversation.
         """
-        name = f"{worker.first_name} {worker.last_name}".strip()
+        name = worker.full_name
         when = schedule.scheduled_date.strftime("%-d %B")
+        conflicts = self._conflicts([worker.id], schedule)
         warnings: list[str] = []
-
-        blocked = self._build_unavailability_map(
-            [worker.id], [schedule.scheduled_date], schedule.scheduled_date, schedule.scheduled_date
-        )
-        if worker.id in blocked.get(schedule.scheduled_date, set()):
+        if worker.id in conflicts.unavailable:
             # Leave and "cannot serve" are unioned upstream, so this cannot tell them apart.
             warnings.append(f"{name} is marked unavailable or on leave on {when}.")
-
-        leads = self.monthly_lead_service.get_leads(schedule.department_id, schedule.scheduled_date)
-        if leads.title and any(lead.worker_id == worker.id for lead in leads.leads):
+        if worker.id in conflicts.lead_ids:
             month = schedule.scheduled_date.strftime("%B")
-            warnings.append(f"{name} is {leads.title} for {month}, so is normally left off this rota.")
-
+            warnings.append(f"{name} is {conflicts.lead_title} for {month}, so is normally left off this rota.")
         # Safe without excluding this schedule: both callers have already established that the
         # worker is not on it, so any hit on the date is a different rota.
-        if worker.id in self.schedule_repo.get_workers_scheduled_on_date(schedule.scheduled_date):
+        if worker.id in conflicts.busy:
             warnings.append(f"{name} is already on another rota on {when}.")
         return warnings
 
@@ -807,25 +830,33 @@ class ScheduleService:
         """
         if not worker_ids:
             return {}
-        on = schedule.scheduled_date
+        conflicts = self._conflicts(worker_ids, schedule)
         reasons: dict[UUID, str] = {}
-
-        busy = set(self.schedule_repo.get_workers_scheduled_on_date(on))
+        # Later reasons overwrite earlier ones, so the person's own answer about the date comes last
+        # and wins. Leave and "cannot serve" are unioned upstream, so this cannot tell them apart.
         for worker_id in worker_ids:
-            if worker_id in busy:
+            if worker_id in conflicts.busy:
                 reasons[worker_id] = "On another rota"
-
-        leads = self.monthly_lead_service.get_leads(schedule.department_id, on)
-        if leads.title:
-            for lead in leads.leads:
-                if lead.worker_id in worker_ids:
-                    reasons[lead.worker_id] = leads.title
-
-        # Last, so it wins: it is the person's own answer about the date. Leave and "cannot
-        # serve" are unioned upstream, so this cannot tell them apart.
-        for worker_id in self._build_unavailability_map(worker_ids, [on], on, on).get(on, set()):
-            reasons[worker_id] = "Unavailable or on leave"
+            if worker_id in conflicts.lead_ids and conflicts.lead_title:
+                reasons[worker_id] = conflicts.lead_title
+            if worker_id in conflicts.unavailable:
+                reasons[worker_id] = "Unavailable or on leave"
         return reasons
+
+    def _conflicts(self, worker_ids: list[UUID], schedule: ScheduleResponse) -> "_Conflicts":
+        """The three things that make a worker a poor pick for this date, in three reads.
+
+        Shared by `_clash_warnings` (one worker, after an edit) and `_unavailable_reasons` (every
+        candidate, for the picker), so the questions are asked one way and only the wording differs.
+        """
+        on = schedule.scheduled_date
+        leads = self.monthly_lead_service.get_leads(schedule.department_id, on)
+        return _Conflicts(
+            busy=self.schedule_repo.get_workers_scheduled_in_range(on, on).get(on, set()),
+            lead_ids={lead.worker_id for lead in leads.leads} if leads.title else set(),
+            lead_title=leads.title,
+            unavailable=self._build_unavailability_map(worker_ids, [on], on, on).get(on, set()),
+        )
 
     def _announce_assignment(
         self, assignment_id: UUID, worker: Worker, schedule: ScheduleResponse, subteam_id: UUID | None
@@ -842,7 +873,7 @@ class ScheduleService:
         left NULL so the sweep retries; that is why this raises nothing and warns about
         nothing except the one case retrying cannot fix.
         """
-        name = f"{worker.first_name} {worker.last_name}".strip()
+        name = worker.full_name
         if not worker.phone:
             return [f"{name} has no phone number, so they have not been told."]
         if worker.sms_blocked_at:
@@ -874,22 +905,31 @@ class ScheduleService:
         """
         if schedule.is_draft:
             return []
-        name = f"{worker.first_name} {worker.last_name}".strip()
+        return self._tell_cancelled(worker, [(self._department_name(schedule.department_id), _describe_when(schedule))])
+
+    def _tell_cancelled(self, worker: WorkerResponse | Worker, duties: list[tuple[str, str]]) -> list[str]:
+        """Text a worker that they are off one or more dates, and say what went wrong if it could not.
+
+        Shared by a single removal and a deleted month. There is no retry behind either - the rows
+        are gone - so every way the message can fail to arrive comes back as a warning for the head.
+
+        Args:
+            worker: The worker being stood down.
+            duties: (department name, human-readable date) pairs, soonest first.
+
+        Returns:
+            list[str]: Empty when the text went out, otherwise one warning naming the worker.
+        """
+        name = worker.full_name
         if not worker.phone:
             return [f"{name} has no phone number, so they have not been told."]
         if worker.sms_blocked_at:
             return [_blocked_warning(name)]
-
-        sent = self.sms_service.send_assignment_cancelled(
-            to=worker.phone,
-            worker_name=name,
-            department_name=self._department_name(schedule.department_id),
-            when=_describe_when(schedule),
-        )
+        sent = self.sms_service.send_duties_cancelled(to=worker.phone, worker_name=name, duties=duties)
         if sent is SendResult.BLOCKED:
             return [_blocked_warning(name)]
         if not sent:
-            self.logger.error("assignment_cancellation_failed", worker_id=str(worker.id))
+            self.logger.error("cancellation_failed", worker_id=str(worker.id), dates=len(duties))
             return [f"Could not text {name}. Let them know another way."]
         return []
 
@@ -933,11 +973,11 @@ class ScheduleService:
         Raises:
             NotFoundError: If it does not exist.
         """
-        schedule = self._require_schedule(schedule_id)
+        schedule = self.get_schedule(schedule_id)
         if schedule.is_draft:
             self.schedule_repo.finalize([schedule.id], self._actor_id(finalized_by))
             self.logger.info("schedule_finalized", schedule_id=str(schedule_id))
-        return self._require_schedule(schedule_id)
+        return self.get_schedule(schedule_id)
 
     def finalize_month(self, department_id: UUID, month: MonthRef, finalized_by: str | None) -> MonthActionResult:
         """Publish every draft a department has in one month, in one statement.
@@ -995,20 +1035,7 @@ class ScheduleService:
         department = self._department_name(department_id)
         warnings: list[str] = []
         for worker, dates in told.values():
-            name = f"{worker.first_name} {worker.last_name}".strip()
-            if not worker.phone:
-                warnings.append(f"{name} has no phone number, so they have not been told.")
-                continue
-            if worker.sms_blocked_at:
-                warnings.append(_blocked_warning(name))
-                continue
-            duties = [(department, _describe_when(s)) for s in dates]
-            sent = self.sms_service.send_duties_cancelled(to=worker.phone, worker_name=name, duties=duties)
-            if sent is SendResult.BLOCKED:
-                warnings.append(_blocked_warning(name))
-            elif not sent:
-                log.error("month_cancellation_failed", worker_id=str(worker.id))
-                warnings.append(f"Could not text {name}. Let them know another way.")
+            warnings += self._tell_cancelled(worker, [(department, _describe_when(s)) for s in dates])
 
         return MonthActionResult(count=len(schedules), people=len(people), warnings=warnings)
 
@@ -1206,26 +1233,20 @@ class ScheduleService:
         selected_ids = {wid for s in to_create for wid in s.worker_ids}
         roles = self._resolve_worker_roles(list(selected_ids), data.department_id)
 
+        # A draft is a NULL marker: no sweep texts about it until it is finalized. A month committed
+        # straight to final keeps the column default and records who did it.
+        finalize = {q.Columns.FINALIZED_AT: None} if data.draft else {q.Columns.FINALIZED_BY: str(created_by_user.id)}
         schedule_rows = [
-            {
-                q.Columns.DEPARTMENT_ID: str(data.department_id),
-                q.Columns.SUBTEAM_ID: schedule_subteam_id,
-                q.Columns.TITLE: data.title,
-                q.Columns.SCHEDULED_DATE: selection.scheduled_date.isoformat(),
-                q.Columns.START_TIME: data.start_time.isoformat(),
-                q.Columns.END_TIME: data.end_time.isoformat(),
-                q.Columns.NOTES: data.notes,
-                q.Columns.REMINDER_DAYS_BEFORE: data.reminder_days_before,
-                q.Columns.REMINDER_HOUR: data.reminder_hour,
-                q.Columns.REMINDER_TIMEZONE: data.reminder_timezone,
-                q.Columns.MIN_WORKERS: sum(g.min_workers for g in groups),
-                q.Columns.MAX_WORKERS: sum(g.max_workers for g in groups),
-                q.Columns.SPECIAL_SERVICE_NAME: special_dates.get(selection.scheduled_date),
-                q.Columns.CREATED_BY: str(created_by_user.id),
-                # A draft is a NULL marker: no sweep texts about it until it is finalized. A month
-                # committed straight to final keeps the column default and records who did it.
-                **({q.Columns.FINALIZED_AT: None} if data.draft else {q.Columns.FINALIZED_BY: str(created_by_user.id)}),
-            }
+            _schedule_row(
+                data,
+                scheduled_date=selection.scheduled_date,
+                subteam_id=schedule_subteam_id,
+                min_workers=sum(g.min_workers for g in groups),
+                max_workers=sum(g.max_workers for g in groups),
+                special_service_name=special_dates.get(selection.scheduled_date),
+                created_by=created_by_user.id,
+            )
+            | finalize
             for selection in to_create
         ]
 
@@ -1243,12 +1264,12 @@ class ScheduleService:
 
         schedule_by_date = {s.scheduled_date: s for s in created_schedules}
         assignments = [
-            {
-                "schedule_id": str(schedule_by_date[selection.scheduled_date].id),
-                "worker_id": str(worker_id),
-                "subteam_id": _subteam_for_assignment(subteam_by_worker, worker_id, schedule_subteam_id),
-                "department_role_id": str(roles[worker_id].id) if roles.get(worker_id) else None,
-            }
+            _assignment_row(
+                schedule_by_date[selection.scheduled_date].id,
+                worker_id,
+                _subteam_for_assignment(subteam_by_worker, worker_id, schedule_subteam_id),
+                role.id if (role := roles.get(worker_id)) else None,
+            )
             for selection in to_create
             if selection.scheduled_date in schedule_by_date
             for worker_id in selection.worker_ids
@@ -1501,14 +1522,13 @@ class ScheduleService:
 
         unavailable: dict[date, set[UUID]] = {}
         for scheduled_date in dates:
-            # DB stores 0=Sunday; Python's weekday() is 0=Monday.
-            db_day_of_week = (scheduled_date.weekday() + 1) % 7
+            day_number = db_day_of_week(scheduled_date)
             blocked = {
                 worker_id
                 for worker_id in worker_ids
                 if not specific.get(
                     (worker_id, scheduled_date),
-                    recurring.get((worker_id, db_day_of_week), True),
+                    recurring.get((worker_id, day_number), True),
                 )
             }
             blocked |= {leave.worker_id for leave in leave_records if leave.covers(scheduled_date)}
@@ -1534,10 +1554,14 @@ class ScheduleService:
         return {s.scheduled_date for s in existing if s.subteam_id == check_subteam_id}
 
     def _resolve_worker_roles(self, worker_ids: list[UUID], department_id: UUID) -> dict[UUID, DepartmentRoleResponse]:
-        """Each worker's standing department role, used to auto-fill assignments."""
-        roles: dict[UUID, DepartmentRoleResponse] = {}
-        for worker_id in worker_ids:
-            role = self.department_role_repo.get_role_for_worker_in_department(worker_id, department_id)
-            if role:
-                roles[worker_id] = role
-        return roles
+        """Each worker's standing department role, used to auto-fill assignments.
+
+        Two reads however many workers: every member's role id, then the department's roles. It
+        used to be one query per worker, which a month's commit made for every selected worker.
+        """
+        role_ids = self.department_role_repo.get_role_ids_for_department(department_id)
+        wanted = {worker_id: role_ids[worker_id] for worker_id in worker_ids if worker_id in role_ids}
+        if not wanted:
+            return {}
+        roles = {role.id: role for role in self.department_role_repo.get_by_department(department_id)}
+        return {worker_id: roles[role_id] for worker_id, role_id in wanted.items() if role_id in roles}

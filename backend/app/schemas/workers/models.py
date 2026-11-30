@@ -23,6 +23,14 @@ class Worker(BaseModel):
     sms_blocked_at: datetime | None = None
     sms_error_code: int | None = None
 
+    @property
+    def full_name(self) -> str:
+        """First and last name, as every text and warning addresses the worker.
+
+        A plain property rather than a computed field, so it never appears in an API response.
+        """
+        return f"{self.first_name} {self.last_name}".strip()
+
 
 class WorkerCreate(BaseModel):
     first_name: str = Field(min_length=1, max_length=100)

@@ -411,13 +411,8 @@ class WorkerService:
             blanks = [col for col in REQUIRED_IMPORT_COLUMNS if not row.get(col)]
             if blanks:
                 results.append(
-                    WorkerImportRowResult(
-                        line_number=line_number,
-                        status="error",
-                        name=name,
-                        email=email,
-                        field=blanks[0],
-                        error=f"Missing value for: {', '.join(blanks)}",
+                    self._import_error(
+                        line_number, name, email, blanks[0], None, f"Missing value for: {', '.join(blanks)}"
                     )
                 )
                 continue
@@ -431,17 +426,7 @@ class WorkerService:
                 )
             except ValidationError as exc:
                 field, message = _describe_validation_error(exc)
-                results.append(
-                    WorkerImportRowResult(
-                        line_number=line_number,
-                        status="error",
-                        name=name,
-                        email=email,
-                        field=field,
-                        value=row.get(field),
-                        error=message,
-                    )
-                )
+                results.append(self._import_error(line_number, name, email, field, row.get(field), message))
                 continue
 
             # Role and subteam are optional, but a name the department does not have is as much a
@@ -470,30 +455,12 @@ class WorkerService:
             # It is an error the user must fix, and is never skippable — silently picking one of two
             # identical rows would be a coin flip over which one's details win.
             if (first_seen := seen_emails.get(data.email)) is not None:
-                results.append(
-                    WorkerImportRowResult(
-                        line_number=line_number,
-                        status="error",
-                        name=name,
-                        email=data.email,
-                        field="email",
-                        value=data.email,
-                        error=f"Same email as line {first_seen} in this file",
-                    )
-                )
+                error = f"Same email as line {first_seen} in this file"
+                results.append(self._import_error(line_number, name, data.email, "email", data.email, error))
                 continue
             if (first_seen := seen_phones.get(data.phone)) is not None:
-                results.append(
-                    WorkerImportRowResult(
-                        line_number=line_number,
-                        status="error",
-                        name=name,
-                        email=data.email,
-                        field="phone",
-                        value=data.phone,
-                        error=f"Same phone number as line {first_seen} in this file",
-                    )
-                )
+                error = f"Same phone number as line {first_seen} in this file"
+                results.append(self._import_error(line_number, name, data.email, "phone", data.phone, error))
                 continue
             seen_emails[data.email] = line_number
             seen_phones[data.phone] = line_number

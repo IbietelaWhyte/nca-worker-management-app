@@ -93,17 +93,8 @@ class SubteamService:
         Raises:
             ValueError: If subteam not found.
         """
-        log = self.logger.bind(method="get_subteam_with_workers", subteam_id=str(subteam_id))
-
-        # First validate that the subteam exists
-        subteam_exists = self.subteam_repo.get_by_id(subteam_id)
-        if not subteam_exists:
-            log.warning("subteam_not_found")
-            raise NotFoundError(f"subteam {subteam_id} not found")
-
-        # Then get workers (can be empty list if no workers assigned)
-        workers = self.subteam_repo.get_with_workers(subteam_id)
-        return workers
+        self.get_subteam(subteam_id)  # 404 for an unknown subteam rather than an empty list
+        return self.subteam_repo.get_with_workers(subteam_id)
 
     def create_subteam(self, data: SubteamCreate) -> SubteamResponse:
         """Create a new subteam.

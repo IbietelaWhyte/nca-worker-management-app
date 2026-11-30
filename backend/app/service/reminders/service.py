@@ -194,7 +194,7 @@ class ReminderService:
 
         sent = self.sms_service.send_assignment_notice(
             to=worker.phone,
-            worker_name=f"{worker.first_name} {worker.last_name}".strip(),
+            worker_name=worker.full_name,
             duties=duties,
         )
         if not sent:
@@ -289,7 +289,7 @@ class ReminderService:
         duties = self._label_duties(scheduled, department_names, log)
         sent = self.sms_service.send_reminder(
             to=worker.phone,
-            worker_name=f"{worker.first_name} {worker.last_name}".strip(),
+            worker_name=worker.full_name,
             duties=duties,
         )
         if not sent:

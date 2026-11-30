@@ -113,7 +113,7 @@ class AvailabilityService:
         ]
         dates.sort(key=lambda d: d.specific_date)
         return PublicAvailabilityResponse(
-            worker_name=f"{worker.first_name} {worker.last_name}".strip(),
+            worker_name=worker.full_name,
             dates=dates,
             editable_from=self.editable_from(),
         )
@@ -227,11 +227,7 @@ class AvailabilityService:
             BadRequestError: If it names a date whose cut-off has passed.
         """
         log = self.logger.bind(availability_id=str(availability_id))
-        existing = self.availability_repo.get_by_id(availability_id)
-        if not existing:
-            log.warning("availability_not_found")
-            raise NotFoundError(f"Availability record {availability_id} not found")
-
+        existing = self._require(availability_id)
         if existing.specific_date is not None:
             self._ensure_editable(existing.specific_date)
 
@@ -253,11 +249,15 @@ class AvailabilityService:
         Raises:
             NotFoundError: If the record does not exist.
         """
+        return self._require(availability_id).worker_id
+
+    def _require(self, availability_id: UUID) -> AvailabilityResponse:
+        """The availability record, or `NotFoundError`."""
         existing = self.availability_repo.get_by_id(availability_id)
         if not existing:
             self.logger.warning("availability_not_found", availability_id=str(availability_id))
             raise NotFoundError(f"Availability record {availability_id} not found")
-        return existing.worker_id
+        return existing
 
     def clear_worker_availability(self, worker_id: UUID) -> None:
         """Remove every availability record for a worker.

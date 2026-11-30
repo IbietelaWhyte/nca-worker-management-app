@@ -210,45 +210,12 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
         log.debug("fetched_upcoming_assignments_for_worker", count=len(assignments))
         return assignments
 
-    def get_workers_scheduled_on_date(self, scheduled_date: date) -> list[UUID]:
-        """
-        Retrieve worker IDs who have schedule assignments on a specific date.
-
-        This method checks for any existing assignments (regardless of status) on the
-        given date to prevent double-scheduling workers. It queries the schedule_assignments
-        table and filters using the related schedules table's scheduled_date field.
-
-        Args:
-            scheduled_date (date): The date to check for existing assignments.
-
-        Returns:
-            list[UUID]: A list of worker IDs who have assignments on the given date.
-                       Returns an empty list if no workers are scheduled on that date.
-        """
-        log = self.logger.bind(method="get_workers_scheduled_on_date", scheduled_date=scheduled_date.isoformat())
-        # Query schedule_assignments with schedules join, filter by schedules.scheduled_date
-        # Must include schedules!inner(*) in SELECT to create the inner join and enable filtering on schedules table
-        response = (
-            self.client.table(q.ASSIGNMENTS_TABLE)
-            .select(f"{q.AssignmentColumns.WORKER_ID}, {q.TABLE}!inner(*)")
-            .eq(f"{q.TABLE}.{q.Columns.SCHEDULED_DATE}", scheduled_date.isoformat())
-            .execute()
-        )
-        worker_ids = [
-            UUID(str(row[q.AssignmentColumns.WORKER_ID]))
-            for row in (response.data or [])
-            if isinstance(row, dict) and q.AssignmentColumns.WORKER_ID in row
-        ]
-        log.debug("found_workers_scheduled_on_date", count=len(worker_ids), worker_ids=[str(wid) for wid in worker_ids])
-        return worker_ids
-
     def get_workers_scheduled_in_range(self, start_date: date, end_date: date) -> dict[date, set[UUID]]:
         """
         Retrieve, per date, the workers already assigned anywhere in the org.
 
-        The range equivalent of `get_workers_scheduled_on_date` — one round-trip for a
-        whole month instead of one per date, which is what makes monthly generation
-        viable against the capped connection pool.
+        One round-trip for a whole range instead of one per date, which is what makes monthly
+        generation viable against the capped connection pool. A single date is the one-day range.
 
         Args:
             start_date (date): The start of the range (inclusive).

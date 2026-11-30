@@ -9,6 +9,10 @@ from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
+# Postgres unique_violation. Services catch it on an insert that a unique index refuses (two heads
+# claiming the same date, the same rule added twice) and turn it into a ConflictError.
+UNIQUE_VIOLATION = "23505"
+
 T = TypeVar("T", bound=BaseModel)
 U = TypeVar("U", bound=BaseModel)
 
