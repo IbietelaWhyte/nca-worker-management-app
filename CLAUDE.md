@@ -400,7 +400,7 @@ See `docs/database-migrations.md`. When adding tables/columns, also add RLS poli
 - `unit/services/test_schedule_planner.py` — the pure monthly planner, no mocks. `unit/test_import_template.py` reads the real `frontend/public/worker-import-sample.csv`, so it fails if template and parser drift apart.
 - `integration/routers/` — endpoint behavior; also `test_health.py` and `test_exception_handlers.py`.
 
-`pytest` runs in asyncio auto mode. `tests/conftest.py` provides role-scoped `TestClient` fixtures (`admin_client`, `hod_client`, `worker_client`) that work by overriding `app.dependency_overrides[verify_token]` — that is the way to test authorization, no real tokens involved.
+`pytest` runs in asyncio auto mode. Router tests build their client with `make_client(role=..., <x>_service=...)` (`integration/routers/conftest.py`), which overrides `app.dependency_overrides[verify_token]` with a token of that role and swaps in the mocked services — that is the way to test authorization, no real tokens involved.
 
 **Pass services to `make_client` (`integration/routers/conftest.py`) by keyword.** Its second positional parameter is `worker_service`, so `make_client(UserRole.ADMIN, mock_authentication_service)` silently leaves the authentication service unmocked. The real one then runs against whatever `backend/.env.development` points at, which is the local stack whenever it is up: a register test once created a real worker and login there. A test that fails validation first never notices.
 

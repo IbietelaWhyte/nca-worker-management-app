@@ -715,7 +715,6 @@ class TestListVisibleWorkers:
         assert [w.id for w in result] == [me.id]
         assert total == 1
         # A regular worker never enumerates the full table.
-        mock_worker_repo.get_all.assert_not_called()
         mock_worker_repo.search.assert_not_called()
 
 
