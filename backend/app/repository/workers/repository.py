@@ -98,40 +98,17 @@ class WorkerRepository(BaseRepository[WorkerResponse]):
         return worker
 
     def get_workers_by_department(self, department_id: UUID) -> list[WorkerResponse]:
-        """
-        Retrieve all workers associated with a specific department.
+        """Every worker in a department, whichever subteam they are in.
 
-        This method queries the junction table to find all worker records linked to the given
-        department ID. It performs a join operation through the junction table to fetch the
-        complete worker information.
+        The grouped read flattened, so the `worker_departments` query is written once.
 
         Args:
-            department_id (UUID): The unique identifier of the department whose workers are to be retrieved.
+            department_id (UUID): The department to read.
 
         Returns:
-            list[Worker]: A list of Worker model instances belonging to the specified department.
-                          Returns an empty list if no workers are found or if the response contains no data.
-
-        Note:
-            The method uses a junction table to handle the many-to-many relationship between
-            workers and departments, selecting worker data through the 'workers(*)' relation.
+            list[WorkerResponse]: Its workers; empty if it has none.
         """
-        log = self.logger.bind(method="get_workers_by_department", department_id=str(department_id))
-        response = (
-            self.client.table(q.JUNCTION_TABLE)
-            .select("workers(*)")
-            .eq(q.JunctionColumns.DEPARTMENT_ID, str(department_id))
-            .execute()
-        )
-
-        # More explicit type handling
-        if not response.data:
-            return []
-
-        rows = [row["workers"] for row in response.data if isinstance(row, dict) and "workers" in row]
-        workers = self._to_model_list(rows)
-        log.debug("fetched_workers_by_department", count=len(workers))
-        return workers
+        return [w for group in self.get_workers_by_department_grouped_by_subteam(department_id).values() for w in group]
 
     def get_workers_by_department_grouped_by_subteam(
         self, department_id: UUID
@@ -175,36 +152,15 @@ class WorkerRepository(BaseRepository[WorkerResponse]):
         return grouped
 
     def get_department_only_workers(self, department_id: UUID) -> list[WorkerResponse]:
-        """
-        Get workers assigned to a department but NOT assigned to any subteam.
-
-        This method retrieves workers from the worker_departments junction table where
-        the department_id matches and subteam_id is NULL, indicating department-level
-        workers who are not part of any specific subteam.
+        """Workers in a department who are in no subteam: the grouped read's None bucket.
 
         Args:
-            department_id (UUID): The unique identifier of the department.
+            department_id (UUID): The department to read.
 
         Returns:
-            list[WorkerResponse]: A list of Worker model instances assigned to the department
-                                  but not to any subteam. Returns an empty list if no such workers exist.
+            list[WorkerResponse]: Members with no subteam; empty if there are none.
         """
-        log = self.logger.bind(method="get_department_only_workers", department_id=str(department_id))
-        response = (
-            self.client.table(q.JUNCTION_TABLE)
-            .select("workers(*)")
-            .eq(q.JunctionColumns.DEPARTMENT_ID, str(department_id))
-            .is_("subteam_id", "null")
-            .execute()
-        )
-
-        if not response.data:
-            return []
-
-        rows = [row["workers"] for row in response.data if isinstance(row, dict) and "workers" in row]
-        workers = self._to_model_list(rows)
-        log.debug("fetched_department_only_workers", count=len(workers))
-        return workers
+        return self.get_workers_by_department_grouped_by_subteam(department_id).get(None, [])
 
     def get_contact_index(self) -> dict[str, WorkerContactMatch]:
         """Build a lookup of every existing worker's contact details, for duplicate detection.
