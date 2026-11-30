@@ -75,21 +75,22 @@ class WorkerRepository(BaseRepository[WorkerResponse]):
 
     def get_by_phone(self, phone: str) -> WorkerResponse | None:
         """
-        Retrieve a worker by their phone number.
+        Retrieve a worker with this phone number, if any.
 
-        This method performs a single-record query on the workers table to find a worker
-        with the specified phone number. The query expects at most one matching record.
+        `phone` is not unique (opt-out belongs to the number, and family members can share one), so
+        this reads at most one row rather than using `maybe_single()`, which raises a 406 the moment
+        two workers share a number and turned a duplicate check into a 500.
 
         Args:
-            phone (str): The phone number of the worker to retrieve.
+            phone (str): The phone number to look up, in E.164.
 
         Returns:
-            WorkerResponse | None: A WorkerResponse model instance if found, None if no worker exists with
-                          the given phone number or if the response contains no data.
+            WorkerResponse | None: One worker with that number, or None if there is none.
         """
         log = self.logger.bind(method="get_by_phone", phone=mask_phone(phone))
-        response = self.client.table(q.TABLE).select(q.SELECT_ALL).eq(q.Columns.PHONE, phone).maybe_single().execute()
-        worker = self._to_model(response.data) if response else None
+        response = self.client.table(q.TABLE).select(q.SELECT_ALL).eq(q.Columns.PHONE, phone).limit(1).execute()
+        rows = response.data if isinstance(response.data, list) else []
+        worker = self._to_model(rows[0]) if rows else None
         if worker:
             log.debug("worker_found_by_phone", worker_id=str(worker.id))
         else:
