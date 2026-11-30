@@ -5,6 +5,7 @@ from postgrest.exceptions import APIError
 
 from app.core.exceptions import ConflictError, NotFoundError
 from app.core.logging import get_logger
+from app.repository.repository import UNIQUE_VIOLATION
 from app.repository.special_services import queries as q
 from app.repository.special_services.repository import SpecialServiceRepository
 from app.repository.workers.repository import WorkerRepository
@@ -17,10 +18,6 @@ from app.schemas.special_services.models import (
 from app.service.special_services.rules import resolve_special_dates
 
 logger = get_logger(__name__)
-
-# Postgres unique_violation — raised by the partial unique indexes when the same rule or the
-# same one-off date is added twice.
-UNIQUE_VIOLATION = "23505"
 
 
 class SpecialServiceService:

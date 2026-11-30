@@ -148,103 +148,19 @@ class SubteamRepository(BaseRepository[SubteamResponse]):
             .execute()
         )
 
-        # Flatten the nested worker_departments structure
-        if response and response.data and isinstance(response.data, dict):
-            data = cast(dict[str, Any], response.data)
-            if "workers" in data and isinstance(data["workers"], list):
-                # Extract and enhance worker data from junction table
-                data["workers"] = [
-                    {**item["workers"], "subteam_id": str(subteam_id)}
-                    if isinstance(item, dict) and "workers" in item and item["workers"]
-                    else None
-                    for item in data["workers"]
-                ]
-                # Filter out None values (workers that were deleted)
-                data["workers"] = [w for w in data["workers"] if w is not None]
-
-        # Convert to list of SubteamWithWorkersResponse (one per worker, or empty list if no workers)
-        if response and response.data and isinstance(response.data, dict):
-            data = cast(dict[str, Any], response.data)
-            workers = data.get("workers", [])
-
-            if not workers:
-                # Return empty list if no workers
-                log.debug("fetched_subteam_with_workers", worker_count=0)
-                return []
-
-            # Create one SubteamWithWorkersResponse per worker
-            result = []
-            for worker in workers:
-                subteam_with_worker = {**{k: v for k, v in data.items() if k != "workers"}, "worker": worker}
-                result.append(SubteamWithWorkersResponse(**subteam_with_worker))
-
-            log.debug("fetched_subteam_with_workers", worker_count=len(result))
-            return result
-
-        log.debug("fetched_subteam_with_workers", worker_count=0)
-        return []
-
-    def get_subteams_for_worker(self, worker_id: UUID) -> list[SubteamResponse]:
-        """
-        Retrieve all subteams that a specific worker is assigned to.
-
-        This method queries the junction table to find all subteam associations for
-        a worker, handling the many-to-many relationship between workers and subteams.
-
-        Args:
-            worker_id (UUID): The unique identifier of the worker.
-
-        Returns:
-            list[SubteamResponse]: A list of all subteams the worker is assigned to.
-                                     Returns an empty list if the worker is not assigned
-                                     to any subteams.
-        """
-        log = self.logger.bind(method="get_subteams_for_worker", worker_id=str(worker_id))
-        response = (
-            self.client.table(q.JUNCTION_TABLE)
-            .select("subteams(*)")
-            .eq(q.JunctionColumns.WORKER_ID, str(worker_id))
-            .execute()
-        )
-        rows = (
-            [
-                row["subteams"]
-                for row in response.data
-                if isinstance(row, dict) and "subteams" in row and row["subteams"] is not None
-            ]
-            if response and response.data
-            else []
-        )
-        subteams = self._to_model_list(rows)
-        log.debug("fetched_subteams_for_worker", count=len(subteams))
-        return subteams
-
-    def get_subteam_for_worker_in_department(self, worker_id: UUID, department_id: UUID) -> SubteamResponse | None:
-        """
-        Retrieve the subteam that a specific worker is assigned to within a given department.
-
-        This method queries the junction table to find the subteam association for a
-        worker within a specific department, handling the many-to-many relationship
-        between workers and subteams.
-
-        Args:
-            worker_id (UUID): The unique identifier of the worker.
-            department_id (UUID): The unique identifier of the department.
-
-        Returns:
-            SubteamResponse | None: The subteam the worker is assigned to within the department,
-                                    or None if the worker is not assigned to any subteam in the department.
-        """
-        log = self.logger.bind(
-            method="get_subteam_for_worker_in_department", worker_id=str(worker_id), department_id=str(department_id)
-        )
-        subteams = self.get_subteams_for_worker(worker_id)
-        for subteam in subteams:
-            if subteam.department_id == department_id:
-                log.debug("fetched_subteam_for_worker_in_department", subteam_id=str(subteam.id))
-                return subteam
-        log.debug("fetched_subteam_for_worker_in_department", subteam_id=None)
-        return None
+        # One SubteamWithWorkersResponse per member: the subteam's columns, plus that worker.
+        # A junction row whose worker was deleted has a null embed and is skipped.
+        data = cast(dict[str, Any], response.data) if response and isinstance(response.data, dict) else {}
+        subteam = {k: v for k, v in data.items() if k != "workers"}
+        result = [
+            SubteamWithWorkersResponse.model_validate(
+                {**subteam, "worker": {**item["workers"], "subteam_id": str(subteam_id)}}
+            )
+            for item in data.get("workers") or []
+            if isinstance(item, dict) and item.get("workers")
+        ]
+        log.debug("fetched_subteam_with_workers", worker_count=len(result))
+        return result
 
     def assign_workers(self, department_id: UUID, subteam_id: UUID, worker_ids: list[UUID]) -> None:
         """

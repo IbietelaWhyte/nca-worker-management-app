@@ -43,8 +43,6 @@ def service(
     mock_special_service_service,
     mock_monthly_lead_service,
 ):
-    # Default: workers have no standing role unless a test overrides this.
-    mock_department_role_repo.get_role_for_worker_in_department.return_value = None
     return ScheduleService(
         schedule_repo=mock_schedule_repo,
         worker_repo=mock_worker_repo,
@@ -103,8 +101,6 @@ class TestGenerateSchedule:
 
         mock_department_repo.get_by_id.return_value = dept
         mock_worker_repo.get_department_only_workers.return_value = workers
-        mock_availability_repo.get_by_worker_and_type.return_value = None
-        mock_availability_repo.get_by_worker_and_day.return_value = None
         mock_schedule_repo.get_existing_schedule.return_value = None
         mock_schedule_repo.create.return_value = schedule
         mock_schedule_repo.bulk_create_assignments.return_value = []
@@ -270,14 +266,13 @@ class TestRoleAutoFill:
 
         mock_department_repo.get_by_id.return_value = dept
         mock_worker_repo.get_department_only_workers.return_value = [worker]
-        mock_availability_repo.get_by_worker_and_type.return_value = None
-        mock_availability_repo.get_by_worker_and_day.return_value = None
         mock_schedule_repo.get_existing_schedule.return_value = None
         mock_schedule_repo.create.return_value = schedule
         mock_schedule_repo.bulk_create_assignments.return_value = []
         mock_schedule_repo.get_with_assignments.return_value = schedule
         mock_schedule_repo.get_assignments_for_worker.return_value = []
-        mock_department_role_repo.get_role_for_worker_in_department.return_value = role
+        mock_department_role_repo.get_role_ids_for_department.return_value = {worker.id: role.id}
+        mock_department_role_repo.get_by_department.return_value = [role]
 
         service.generate_schedule(make_generate_request(department_id=dept.id), created_by=uuid4())
 
@@ -299,14 +294,11 @@ class TestRoleAutoFill:
 
         mock_department_repo.get_by_id.return_value = dept
         mock_worker_repo.get_department_only_workers.return_value = [worker]
-        mock_availability_repo.get_by_worker_and_type.return_value = None
-        mock_availability_repo.get_by_worker_and_day.return_value = None
         mock_schedule_repo.get_existing_schedule.return_value = None
         mock_schedule_repo.create.return_value = schedule
         mock_schedule_repo.bulk_create_assignments.return_value = []
         mock_schedule_repo.get_with_assignments.return_value = schedule
         mock_schedule_repo.get_assignments_for_worker.return_value = []
-        mock_department_role_repo.get_role_for_worker_in_department.return_value = None
 
         service.generate_schedule(make_generate_request(department_id=dept.id), created_by=uuid4())
 
@@ -458,10 +450,7 @@ class TestPreviewMonthlySchedule:
         availability_repo.get_for_workers.assert_called_once()
         schedule_repo.get_workers_scheduled_in_range.assert_called_once()
         schedule_repo.get_assignment_history_for_workers.assert_called_once()
-        availability_repo.get_by_worker_and_day.assert_not_called()
-        availability_repo.get_by_worker_and_type.assert_not_called()
         schedule_repo.get_assignments_for_worker.assert_not_called()
-        schedule_repo.get_workers_scheduled_on_date.assert_not_called()
 
     def test_balances_workers_across_the_month(self, service, monthly_repos, mock_worker_repo, mock_department_repo):
         dept = make_department(band=1)
@@ -587,6 +576,44 @@ class TestPreviewMonthlySchedule:
 
 
 class TestCommitMonthlySchedule:
+    def test_resolves_every_workers_role_in_two_reads(
+        self, service, monthly_repos, mock_worker_repo, mock_department_repo, mock_department_role_repo
+    ):
+        # It used to be one query per selected worker; a month for a big department is dozens.
+        schedule_repo, _ = monthly_repos
+        dept = make_department(band=3)
+        teacher, helper, unroled = make_worker(), make_worker(), make_worker()
+        teacher_role = make_department_role(department_id=dept.id, name="Teacher")
+        helper_role = make_department_role(department_id=dept.id, name="Helper")
+        mock_department_repo.get_by_id.return_value = dept
+        mock_worker_repo.get_department_only_workers.return_value = [teacher, helper, unroled]
+        mock_worker_repo.get_by_email.return_value = make_worker()
+        mock_department_role_repo.get_role_ids_for_department.return_value = {
+            teacher.id: teacher_role.id,
+            helper.id: helper_role.id,
+        }
+        mock_department_role_repo.get_by_department.return_value = [teacher_role, helper_role]
+        created = [make_schedule(department_id=dept.id, scheduled_date=date(2026, 3, 1))]
+        schedule_repo.bulk_create_schedules.return_value = created
+        schedule_repo.get_with_assignments.side_effect = created
+
+        service.commit_monthly_schedule(
+            make_month_commit_request(
+                department_id=dept.id,
+                dates=[DateSelection(scheduled_date=date(2026, 3, 1), worker_ids=[teacher.id, helper.id, unroled.id])],
+            ),
+            created_by="hod@example.com",
+        )
+
+        rows = {r["worker_id"]: r["department_role_id"] for r in schedule_repo.bulk_create_assignments.call_args[0][0]}
+        assert rows == {
+            str(teacher.id): str(teacher_role.id),
+            str(helper.id): str(helper_role.id),
+            str(unroled.id): None,
+        }
+        mock_department_role_repo.get_role_ids_for_department.assert_called_once_with(dept.id)
+        mock_department_role_repo.get_by_department.assert_called_once_with(dept.id)
+
     def test_creates_schedules_and_assignments_in_bulk(
         self, service, monthly_repos, mock_worker_repo, mock_department_repo
     ):
@@ -908,10 +935,7 @@ class TestGenerateScheduleDepartmentAll:
             checkin.id: checkin_workers,
         }
         mock_worker_repo.get_by_email.return_value = make_worker()
-        mock_availability_repo.get_by_worker_and_type.return_value = None
-        mock_availability_repo.get_by_worker_and_day.return_value = None
         mock_schedule_repo.get_existing_schedule.return_value = None
-        mock_schedule_repo.get_workers_scheduled_on_date.return_value = []
         mock_schedule_repo.get_assignments_for_worker.return_value = []
         schedule = make_schedule(department_id=dept.id)
         mock_schedule_repo.create.return_value = schedule
@@ -1208,7 +1232,6 @@ class EditFixture:
         worker_repo.get_by_id.side_effect = lambda wid: next(
             (w for w in self.on_rota + self.spare if w.id == wid), None
         )
-        role_repo.get_role_for_worker_in_department.return_value = None
 
     def assignment_of(self, worker):
         """The assignment row holding a given worker, with the schedule embedded as the
@@ -1329,7 +1352,7 @@ class TestAssignableWorkerAvailability:
                 )
             ],
         )
-        mock_schedule_repo.get_workers_scheduled_on_date.return_value = [elsewhere.id]
+        mock_schedule_repo.get_workers_scheduled_in_range.return_value = {roomy.schedule.scheduled_date: {elsewhere.id}}
 
         assignable = service.get_assignable_workers(roomy.schedule.id)
 
@@ -1371,13 +1394,14 @@ class TestAssignableWorkerAvailability:
 
         mock_availability_repo.get_for_workers.assert_called_once()
         mock_leave_repo.get_for_workers.assert_called_once()
-        mock_schedule_repo.get_workers_scheduled_on_date.assert_called_once()
+        mock_schedule_repo.get_workers_scheduled_in_range.assert_called_once()
 
 
 class TestAddAssignment:
     def test_adds_a_worker_and_stamps_their_role(self, service, edit, mock_schedule_repo, mock_department_role_repo):
         role = make_department_role(department_id=edit.department.id)
-        mock_department_role_repo.get_role_for_worker_in_department.return_value = role
+        mock_department_role_repo.get_role_ids_for_department.return_value = {edit.spare[0].id: role.id}
+        mock_department_role_repo.get_by_department.return_value = [role]
 
         service.add_assignment(edit.schedule.id, edit.spare[0].id)
 
@@ -1513,11 +1537,26 @@ class TestAddAssignment:
         mock_schedule_repo.create_assignment.assert_called_once()
 
     def test_warns_when_the_worker_is_already_on_another_rota(self, service, edit, mock_schedule_repo):
-        mock_schedule_repo.get_workers_scheduled_on_date.return_value = [edit.spare[0].id]
+        mock_schedule_repo.get_workers_scheduled_in_range.return_value = {
+            edit.schedule.scheduled_date: {edit.spare[0].id}
+        }
 
         result = service.add_assignment(edit.schedule.id, edit.spare[0].id)
 
         assert any("already on another rota" in w for w in result.warnings)
+
+    def test_does_not_count_the_rota_it_is_adding_to(self, service, edit, mock_schedule_repo):
+        # Regression: the clash check ran after the insert, found the worker on this very rota,
+        # and told the head "already on another rota" on every add. Once the row is written the
+        # date read includes them, so only a check made before the write can tell.
+        worker = edit.spare[0]
+        mock_schedule_repo.get_workers_scheduled_in_range.side_effect = lambda start, end: (
+            {start: {worker.id}} if mock_schedule_repo.create_assignment.called else {}
+        )
+
+        result = service.add_assignment(edit.schedule.id, worker.id)
+
+        assert not any("another rota" in w for w in result.warnings)
 
     def test_maps_a_concurrent_duplicate_to_a_conflict(self, service, edit, mock_schedule_repo):
         # Two heads editing the same rota at once: unique (schedule_id, worker_id) is what
@@ -1529,6 +1568,20 @@ class TestAddAssignment:
 
 
 class TestReplaceAssignmentWorker:
+    def test_does_not_count_the_rota_it_is_swapping_onto(self, service, edit, mock_schedule_repo):
+        # The same regression as adding: checked after the reassign, the incoming worker was
+        # always "already on another rota".
+        assignment = edit.assignment_of(edit.on_rota[0])
+        incoming = edit.spare[0]
+        mock_schedule_repo.get_assignment_with_schedule.return_value = assignment
+        mock_schedule_repo.get_workers_scheduled_in_range.side_effect = lambda start, end: (
+            {start: {incoming.id}} if mock_schedule_repo.reassign_assignment.called else {}
+        )
+
+        result = service.replace_assignment_worker(assignment.id, incoming.id)
+
+        assert not any("another rota" in w for w in result.warnings)
+
     def test_swaps_the_worker_on_the_row(self, service, edit, mock_schedule_repo):
         assignment = edit.assignment_of(edit.on_rota[0])
         mock_schedule_repo.get_assignment_with_schedule.return_value = assignment
@@ -1548,14 +1601,14 @@ class TestReplaceAssignmentWorker:
 
         mock_sms_service.send_assignment_notice.assert_called_once()
         assert mock_sms_service.send_assignment_notice.call_args.kwargs["to"] == edit.spare[0].phone
-        mock_sms_service.send_assignment_cancelled.assert_called_once()
-        assert mock_sms_service.send_assignment_cancelled.call_args.kwargs["to"] == edit.on_rota[0].phone
+        mock_sms_service.send_duties_cancelled.assert_called_once()
+        assert mock_sms_service.send_duties_cancelled.call_args.kwargs["to"] == edit.on_rota[0].phone
 
     def test_warns_when_the_cancellation_text_fails(self, service, edit, mock_schedule_repo, mock_sms_service):
         # The only message in the system with no retry: the row it would be swept from is gone.
         assignment = edit.assignment_of(edit.on_rota[0])
         mock_schedule_repo.get_assignment_with_schedule.return_value = assignment
-        mock_sms_service.send_assignment_cancelled.return_value = False
+        mock_sms_service.send_duties_cancelled.return_value = False
 
         result = service.replace_assignment_worker(assignment.id, edit.spare[0].id)
 
@@ -1606,8 +1659,10 @@ class TestRemoveAssignment:
         service.remove_assignment(assignment.id)
 
         mock_schedule_repo.delete_assignment.assert_called_once_with(assignment.id)
-        mock_sms_service.send_assignment_cancelled.assert_called_once()
-        assert mock_sms_service.send_assignment_cancelled.call_args.kwargs["when"] == "Sun 02 Aug at 09:00"
+        mock_sms_service.send_duties_cancelled.assert_called_once()
+        assert mock_sms_service.send_duties_cancelled.call_args.kwargs["duties"] == [
+            (edit.department.name, "Sun 02 Aug at 09:00")
+        ]
 
     def test_warns_but_still_removes_when_it_drops_below_the_minimum(self, service, edit, mock_schedule_repo):
         # Never refuses. A head recording that somebody pulled out must be able to, and a rota
@@ -1631,7 +1686,7 @@ class TestRemoveAssignment:
         assert service.remove_assignment(assignment.id).warnings == []
 
     def test_warns_when_the_cancellation_text_fails(self, service, edit, mock_schedule_repo, mock_sms_service):
-        mock_sms_service.send_assignment_cancelled.return_value = False
+        mock_sms_service.send_duties_cancelled.return_value = False
 
         result = service.remove_assignment(self._prime(edit, mock_schedule_repo, edit.on_rota[0]))
 
@@ -1676,7 +1731,6 @@ class TestScopeOfAGeneratedSchedule:
             make_subteam_member(subteam=subteam, worker=w) for w in (worker, spare)
         ]
         mock_worker_repo.get_by_id.return_value = spare
-        mock_department_role_repo.get_role_for_worker_in_department.return_value = None
 
         service.add_assignment(schedule.id, spare.id)
 
@@ -1708,7 +1762,6 @@ class TestScopeOfAGeneratedSchedule:
         mock_subteam_repo.get_by_department.return_value = [subteam]
         mock_worker_repo.get_workers_by_department_grouped_by_subteam.return_value = {subteam.id: [member, spare]}
         mock_worker_repo.get_by_id.return_value = spare
-        mock_department_role_repo.get_role_for_worker_in_department.return_value = None
 
         service.add_assignment(schedule.id, spare.id)
 
@@ -1912,13 +1965,13 @@ class TestEditingADraftTextsNobody:
         mock_schedule_repo.get_assignment_with_schedule.return_value = draft.assignment_of(draft.on_rota[0])
         service.replace_assignment_worker(draft.schedule.schedule_assignments[0].id, draft.spare[0].id)
         mock_sms_service.send_assignment_notice.assert_not_called()
-        mock_sms_service.send_assignment_cancelled.assert_not_called()
+        mock_sms_service.send_duties_cancelled.assert_not_called()
 
     def test_removing(self, service, draft, mock_schedule_repo, mock_sms_service):
         mock_schedule_repo.get_assignment_with_schedule.return_value = draft.assignment_of(draft.on_rota[0])
         service.remove_assignment(draft.schedule.schedule_assignments[0].id)
         mock_schedule_repo.delete_assignment.assert_called_once()
-        mock_sms_service.send_assignment_cancelled.assert_not_called()
+        mock_sms_service.send_duties_cancelled.assert_not_called()
 
 
 class TestDeleteMonth:
@@ -2039,3 +2092,31 @@ class TestAssignableWorkerFairness:
         self._history(mock_schedule_repo)
         service.get_assignable_workers(edit.schedule.id)
         mock_schedule_repo.get_assignment_history_for_workers.assert_called_once()
+
+
+class TestDepartmentLookups:
+    """What the router authorizes against, read without embedding every worker."""
+
+    def test_a_schedules_department_comes_from_the_bare_row(self, service, mock_schedule_repo):
+        schedule = make_schedule()
+        mock_schedule_repo.get_by_id.return_value = schedule
+
+        assert service.department_for_schedule(schedule.id) == schedule.department_id
+        mock_schedule_repo.get_with_assignments.assert_not_called()
+
+    def test_an_unknown_schedule_is_not_found(self, service, mock_schedule_repo):
+        mock_schedule_repo.get_by_id.return_value = None
+        with pytest.raises(NotFoundError):
+            service.department_for_schedule(uuid4())
+
+    def test_an_assignments_department_is_one_read(self, service, mock_schedule_repo):
+        schedule = make_schedule()
+        mock_schedule_repo.get_assignment_with_schedule.return_value = make_assignment(schedules=schedule)
+
+        assert service.department_for_assignment(uuid4()) == schedule.department_id
+        mock_schedule_repo.get_by_id.assert_not_called()
+
+    def test_an_unknown_assignment_is_not_found(self, service, mock_schedule_repo):
+        mock_schedule_repo.get_assignment_with_schedule.return_value = None
+        with pytest.raises(NotFoundError):
+            service.department_for_assignment(uuid4())

@@ -1,13 +1,16 @@
 from typing import Any, Generic, TypeVar, cast, overload
 from uuid import UUID
 
-from postgrest import CountMethod
 from pydantic import BaseModel
 from supabase import Client
 
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
+
+# Postgres unique_violation. Services catch it on an insert that a unique index refuses (two heads
+# claiming the same date, the same rule added twice) and turn it into a ConflictError.
+UNIQUE_VIOLATION = "23505"
 
 T = TypeVar("T", bound=BaseModel)
 U = TypeVar("U", bound=BaseModel)
@@ -94,25 +97,6 @@ class BaseRepository(Generic[T]):
         response = self.client.table(self.table).select("*").eq("id", str(id)).maybe_single().execute()
         return self._to_model(response.data) if response else None
 
-    def get_all(self, limit: int = 100, offset: int = 0) -> list[T]:
-        """
-        Retrieve all records from the table with pagination support.
-
-        Args:
-            limit (int): Maximum number of records to return. Defaults to 100.
-            offset (int): Number of records to skip before starting to return results. Defaults to 0.
-
-        Returns:
-            list[T]: A list of model instances. Returns an empty list if no records are found.
-        """
-        response = self.client.table(self.table).select("*").range(offset, offset + limit - 1).execute()
-        results = self._to_model_list(response.data or [])
-        if len(results) == limit:
-            # We returned a full page, so more rows likely exist beyond this window. Surface it
-            # rather than truncating silently — callers should page with limit/offset.
-            logger.warning("get_all_truncated", table=self.table, limit=limit, offset=offset)
-        return results
-
     def create(self, data: dict[str, Any]) -> T:
         """
         Create a new record in the table.
@@ -152,14 +136,3 @@ class BaseRepository(Generic[T]):
         """
         response = self.client.table(self.table).delete().eq("id", str(id)).execute()
         return len(response.data) > 0
-
-    def count(self) -> int:
-        """
-        Count the total number of records in the table.
-
-        Returns:
-            int: The total number of records. Returns 0 if the table is empty.
-        """
-        # head=True asks PostgREST for the count only (no row payload transferred).
-        response = self.client.table(self.table).select("*", count=CountMethod.exact, head=True).execute()
-        return response.count or 0

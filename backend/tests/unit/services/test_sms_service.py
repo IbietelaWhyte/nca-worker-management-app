@@ -190,18 +190,20 @@ class TestSubteamInBodies:
 
 
 def cancellation_body(service, department_name="Ushering") -> str:
-    """Send a cancellation and return the body that reached send_sms."""
+    """Cancel a single duty and return the body that reached send_sms.
+
+    One duty through send_duties_cancelled is what a single removal sends. These expected strings
+    are the ones the old one-date method produced, so they also prove merging the two changed no
+    wording.
+    """
     with patch.object(SMSService, "send_sms", return_value=True) as send:
-        service.send_assignment_cancelled(
-            to="+14165550101",
-            worker_name="Ada",
-            department_name=department_name,
-            when="Sun 02 Aug at 09:00",
+        service.send_duties_cancelled(
+            to="+14165550101", worker_name="Ada", duties=[(department_name, "Sun 02 Aug at 09:00")]
         )
     return str(send.call_args.args[1])
 
 
-class TestAssignmentCancelledBody:
+class TestSingleCancellationBody:
     """The message with no retry behind it — worth asserting whole more than any other."""
 
     def test_it_says_there_is_nothing_to_do(self, service):

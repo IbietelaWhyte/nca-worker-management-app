@@ -221,40 +221,19 @@ class SMSService:
         self.logger.info("sending_assignment_notice", to=mask_phone(to), dates=len(duties))
         return self.send_sms(to, body)
 
-    def send_assignment_cancelled(self, to: str, worker_name: str, department_name: str, when: str) -> SendResult:
-        """Tell a worker they have been taken off a date.
+    def send_duties_cancelled(self, to: str, worker_name: str, duties: list[tuple[str, str]]) -> SendResult:
+        """Tell a worker one or more of their dates are gone, in one message.
+
+        Used for a single removal and for a deleted month, which would otherwise send one text per
+        date to the same person.
 
         **The only message in the system with no retry.** The notice and the reminder are both
         swept from a database row, so a Twilio failure is picked up on the next run; here the
-        assignment is already gone, and there is nothing left to sweep. A failure is reported
-        back to the head as a warning so they can pass the word on themselves.
+        assignment is already gone, and there is nothing left to sweep. A failure is reported back
+        to the head as a warning so they can pass the word on themselves.
 
-        "No action needed" is in the body because the first thing a volunteer wonders is
-        whether they owe a reply. There is no inbound webhook, so anything question-shaped
-        would go unread.
-
-        Args:
-            to: Recipient phone number in E.164 format.
-            worker_name: Name of the worker being stood down.
-            department_name: The department the duty was in; "" drops the framing.
-            when: Human-readable date and time, e.g. "Sun 02 Aug at 09:00".
-
-        Returns:
-            SendResult: Whether the message went out; see `send_sms`.
-        """
-        # A department we could not name would render as a dangling " in ", so drop it rather
-        # than half-applying it — the same rule _describe_duties follows.
-        duty = f"{when} in {department_name}" if department_name else when
-        body = f"Hi {worker_name}, you are no longer scheduled for {duty}. No action needed."
-        self.logger.info("sending_assignment_cancelled", to=mask_phone(to))
-        return self.send_sms(to, body)
-
-    def send_duties_cancelled(self, to: str, worker_name: str, duties: list[tuple[str, str]]) -> SendResult:
-        """Tell a worker several of their dates are gone, in one message.
-
-        Deleting a month of finalized rotas would otherwise send one text per date to the same
-        person. Like `send_assignment_cancelled` there is no retry behind it - the rows are gone -
-        so a failure is reported back to the head.
+        "No action needed" is in the body because the first thing a volunteer wonders is whether
+        they owe a reply. There is no inbound webhook, so anything question-shaped would go unread.
 
         Args:
             to: Recipient phone number in E.164 format.

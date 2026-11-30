@@ -1,7 +1,6 @@
 from datetime import date
 from uuid import UUID
 
-from postgrest.exceptions import APIError
 from supabase import Client
 
 from app.core.logging import get_logger
@@ -50,9 +49,8 @@ class AvailabilityRepository(BaseRepository[AvailabilityResponse]):
         rows for these workers, plus any specific-date overrides falling inside the range.
         Callers resolve precedence themselves (specific date beats recurring).
 
-        This is the batched replacement for calling `get_by_worker_and_type` and
-        `get_by_worker_and_day` once per worker per date, which costs two queries per
-        worker per date.
+        Batched on purpose: a per-worker, per-date lookup would cost two queries per worker per
+        date across a month of planning.
 
         Args:
             worker_ids (list[UUID]): The workers to fetch availability for.
@@ -94,113 +92,6 @@ class AvailabilityRepository(BaseRepository[AvailabilityResponse]):
         records = self._to_model_list((recurring.data or []) + (specific.data or []))
         log.debug("fetched_availability_for_workers", count=len(records))
         return records
-
-    def get_by_worker_and_day(self, worker_id: UUID, day_of_week: int) -> AvailabilityResponse | None:
-        """
-        Retrieve a worker's availability for a specific day of the week.
-
-        Args:
-            worker_id (UUID): The unique identifier of the worker.
-            day_of_week (int): The day of the week to query (0=Monday, 6=Sunday).
-
-        Returns:
-            AvailabilityResponse | None: The availability record if found, None if the worker
-                                        has no availability set for the specified day.
-        """
-        log = self.logger.bind(method="get_by_worker_and_day", worker_id=str(worker_id), day_of_week=day_of_week)
-        try:
-            response = (
-                self.client.table(q.TABLE)
-                .select(q.SELECT_ALL)
-                .eq(q.Columns.WORKER_ID, str(worker_id))
-                .eq(q.Columns.DAY_OF_WEEK, day_of_week)
-                .maybe_single()
-                .execute()
-            )
-            availability = self._to_model(response.data) if (response and response.data) else None
-        except APIError as e:
-            # 204 means no content found - this is a valid case for no availability record
-            if e.code == "204":
-                log.debug("availability_not_found_by_day_204")
-                availability = None
-            else:
-                raise
-
-        if availability:
-            log.debug("availability_found")
-        else:
-            log.debug("availability_not_found")
-        return availability
-
-    def get_by_worker_and_type(
-        self, worker_id: UUID, availability_type: str, specific_date: date | None = None
-    ) -> AvailabilityResponse | None:
-        """
-        Retrieve a worker's availability for a specific type.
-        Args:
-            worker_id (UUID): The unique identifier of the worker.
-            availability_type (str): The type of availability to query.
-
-        Returns:
-            AvailabilityResponse | None: The availability record if found, None if the worker
-                                        has no availability set for the specified type.
-        """
-        log = self.logger.bind(
-            method="get_by_worker_and_type",
-            worker_id=str(worker_id),
-            availability_type=availability_type,
-            specific_date=specific_date.isoformat() if specific_date else None,
-        )
-        try:
-            response = (
-                self.client.table(q.TABLE)
-                .select(q.SELECT_ALL)
-                .eq(q.Columns.WORKER_ID, str(worker_id))
-                .eq(q.Columns.AVAILABILITY_TYPE, availability_type)
-                .eq(q.Columns.SPECIFIC_DATE, specific_date.isoformat() if specific_date else None)
-                .maybe_single()
-                .execute()
-            )
-            availability = self._to_model(response.data) if (response and response.data) else None
-        except APIError as e:
-            # 204 means no content found - this is a valid case for no availability record
-            if e.code == "204":
-                log.debug("availability_not_found_by_type_204")
-                availability = None
-            else:
-                raise
-
-        if availability:
-            log.debug("availability_found_by_type")
-        else:
-            log.debug("availability_not_found_by_type")
-        return availability
-
-    def get_available_workers_on_day(self, day_of_week: int) -> list[AvailabilityResponse]:
-        """
-        Retrieve all workers who are available on a specific day of the week.
-
-        This method returns availability records with worker information embedded,
-        filtered to only include workers who have marked themselves as available.
-
-        Args:
-            day_of_week (int): The day of the week to query (0=Monday, 6=Sunday).
-        Returns:
-            list[AvailabilityResponse]: A list of availability records with embedded worker
-                                       data for all workers available on the specified day.
-                                       Returns an empty list if no workers are available.
-        """
-        log = self.logger.bind(method="get_available_workers_on_day", day_of_week=day_of_week)
-        response = (
-            self.client.table(q.TABLE)
-            .select(q.SELECT_WITH_WORKERS)
-            .eq(q.Columns.DAY_OF_WEEK, day_of_week)
-            .eq(q.Columns.IS_AVAILABLE, True)
-            .execute()
-        )
-        availabilities = self._to_model_list(response.data or [])
-        log.debug("fetched_available_workers_on_day", count=len(availabilities))
-        return availabilities
 
     def upsert_availability(self, worker_id: UUID, day_of_week: int, is_available: bool) -> AvailabilityResponse:
         """

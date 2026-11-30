@@ -1,7 +1,9 @@
 from datetime import date, timedelta
 from uuid import uuid4
 
-from app.core.exceptions import BadRequestError, NotFoundError
+import pytest
+
+from app.core.exceptions import BadRequestError
 from app.schemas.availabilities.models import AvailabilityConfig, PublicAvailabilityResponse
 from app.schemas.models import AvailabilityType, DayOfWeek, UserRole
 from tests.integration.routers.conftest import make_client
@@ -63,51 +65,6 @@ class TestSetAvailability:
             },
         )
         assert response.status_code == 422  # Pydantic validation error
-
-
-class TestUpdateAvailability:
-    def test_returns_200_on_update(self, mock_availability_service, mock_worker_service):
-        record = make_availability(is_available=False)
-        mock_availability_service.update_availability.return_value = record
-        client = make_client(availability_service=mock_availability_service, worker_service=mock_worker_service)
-
-        response = client.patch(
-            f"/api/v1/availability/{record.id}",
-            json={"is_available": False},
-        )
-        assert response.status_code == 200
-        assert response.json()["is_available"] is False
-
-    def test_returns_404_when_not_found(self, mock_availability_service, mock_worker_service):
-        mock_availability_service.update_availability.side_effect = NotFoundError("not found")
-        client = make_client(availability_service=mock_availability_service, worker_service=mock_worker_service)
-
-        response = client.patch(
-            f"/api/v1/availability/{uuid4()}",
-            json={"is_available": False},
-        )
-        assert response.status_code == 404
-
-
-class TestBulkSetAvailability:
-    def test_returns_200_with_all_records(self, mock_availability_service, mock_worker_service):
-        worker_id = uuid4()
-        records = [
-            make_availability(worker_id=worker_id, day_of_week=DayOfWeek.SUNDAY),
-            make_availability(worker_id=worker_id, day_of_week=DayOfWeek.WEDNESDAY),
-        ]
-        mock_availability_service.bulk_set_availability.return_value = records
-        client = make_client(availability_service=mock_availability_service, worker_service=mock_worker_service)
-
-        response = client.post(
-            f"/api/v1/availability/workers/{worker_id}/bulk",
-            json=[
-                {"worker_id": str(worker_id), "availability_type": "recurring", "day_of_week": "sunday"},
-                {"worker_id": str(worker_id), "availability_type": "recurring", "day_of_week": "wednesday"},
-            ],
-        )
-        assert response.status_code == 200
-        assert len(response.json()) == 2
 
 
 class TestClearWorkerAvailability:
@@ -215,16 +172,20 @@ class TestPublicLinkEndpoints:
         assert response.json()["editable_from"] == "2026-09-17"
 
 
-class TestAvailabilityByDay:
-    """Church-wide, with every worker's contact details embedded; nothing in the app reads it."""
+class TestRemovedEndpoints:
+    """Removed in the cleanup: nothing in the SPA called them, and the read-by-day pair embedded
+    every worker's contact details. Pinned so they are not quietly reintroduced."""
 
-    def test_is_admin_only(self, mock_availability_service):
-        for role in (UserRole.WORKER, UserRole.HOD, UserRole.ASSISTANT_HOD):
-            client = make_client(role=role, availability_service=mock_availability_service)
-            assert client.get("/api/v1/availability/day/sunday").status_code == 403
-        mock_availability_service.get_available_workers_on_day.assert_not_called()
-
-    def test_an_admin_can_read(self, mock_availability_service):
-        mock_availability_service.get_available_workers_on_day.return_value = []
+    @pytest.mark.parametrize(
+        "method,path",
+        [
+            ("get", "/api/v1/availability/day/sunday"),
+            ("get", "/api/v1/availability/workers/{id}/day/sunday"),
+            ("post", "/api/v1/availability/workers/{id}/bulk"),
+            ("patch", "/api/v1/availability/{id}"),
+        ],
+    )
+    def test_is_gone(self, mock_availability_service, method, path):
         client = make_client(role=UserRole.ADMIN, availability_service=mock_availability_service)
-        assert client.get("/api/v1/availability/day/sunday").status_code == 200
+        response = getattr(client, method)(path.format(id=uuid4()), **({"json": {}} if method != "get" else {}))
+        assert response.status_code in (404, 405)

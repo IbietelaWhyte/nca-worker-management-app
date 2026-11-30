@@ -48,7 +48,6 @@ def mock_schedule_repo():
     MagicMock fails with a TypeError a long way from the line that caused it.
     """
     repo = MagicMock(spec=ScheduleRepository)
-    repo.get_workers_scheduled_on_date.return_value = []
     repo.get_workers_scheduled_in_range.return_value = {}
     return repo
 
@@ -107,7 +106,7 @@ def mock_sms_service():
     """Every text succeeds by default — a test about staffing is not a test about Twilio."""
     service = MagicMock(spec=SMSService)
     service.send_assignment_notice.return_value = True
-    service.send_assignment_cancelled.return_value = True
+    service.send_duties_cancelled.return_value = True
     service.send_reminder.return_value = True
     return service
 

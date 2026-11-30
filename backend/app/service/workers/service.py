@@ -185,7 +185,7 @@ class WorkerService:
             WorkerResponse: The worker data with roles.
 
         Raises:
-            ValueError: If worker not found.
+            NotFoundError: If the worker does not exist.
         """
         # bind the method and worker_id for better traceability in logs
         log = self.logger.bind(method="get_worker", worker_id=str(worker_id))
@@ -212,53 +212,6 @@ class WorkerService:
         roles_by_worker = self.worker_repo.get_roles_for_workers([worker.id for worker in workers])
         for worker in workers:
             worker.roles = roles_by_worker.get(worker.id, [])
-        return workers
-
-    def get_all_workers(self, limit: int = 100, offset: int = 0) -> list[WorkerResponse]:
-        """Retrieve all workers (paginated), with their roles.
-
-        Args:
-            limit: Maximum number of workers to return.
-            offset: Number of workers to skip before returning results.
-
-        Returns:
-            list[WorkerResponse]: List of workers in the system with their roles.
-        """
-        # bind the method for better traceability in logs
-        log = self.logger.bind(method="get_all_workers", limit=limit, offset=offset)
-        workers = self._attach_roles(self.worker_repo.get_all(limit=limit, offset=offset))
-        log.info("fetched_all_workers", count=len(workers))
-        return workers
-
-    def get_active_workers(self) -> list[WorkerResponse]:
-        """Retrieve all active workers.
-
-        Returns:
-            list[WorkerResponse]: List of workers with active status and their roles.
-        """
-        # bind the method for better traceability in logs
-        log = self.logger.bind(method="get_active_workers")
-        workers = self._attach_roles(self.worker_repo.get_active_workers())
-
-        log.info("fetched_active_workers", count=len(workers))
-        return workers
-
-    def get_workers_by_department(self, department_id: UUID) -> list[WorkerResponse]:
-        """Retrieve all workers assigned to a specific department.
-
-        Args:
-            department_id: Unique identifier of the department.
-
-        Returns:
-            list[WorkerResponse]: List of workers in the department.
-        """
-        # bind the method and department_id for better traceability in logs
-        log = self.logger.bind(method="get_workers_by_department", department_id=str(department_id))
-        workers = self.worker_repo.get_workers_by_department(department_id)
-        log.info(
-            "fetched_workers_by_department",
-            count=len(workers),
-        )
         return workers
 
     def create_worker(self, data: WorkerCreate) -> WorkerResponse:
@@ -458,13 +411,8 @@ class WorkerService:
             blanks = [col for col in REQUIRED_IMPORT_COLUMNS if not row.get(col)]
             if blanks:
                 results.append(
-                    WorkerImportRowResult(
-                        line_number=line_number,
-                        status="error",
-                        name=name,
-                        email=email,
-                        field=blanks[0],
-                        error=f"Missing value for: {', '.join(blanks)}",
+                    self._import_error(
+                        line_number, name, email, blanks[0], None, f"Missing value for: {', '.join(blanks)}"
                     )
                 )
                 continue
@@ -478,17 +426,7 @@ class WorkerService:
                 )
             except ValidationError as exc:
                 field, message = _describe_validation_error(exc)
-                results.append(
-                    WorkerImportRowResult(
-                        line_number=line_number,
-                        status="error",
-                        name=name,
-                        email=email,
-                        field=field,
-                        value=row.get(field),
-                        error=message,
-                    )
-                )
+                results.append(self._import_error(line_number, name, email, field, row.get(field), message))
                 continue
 
             # Role and subteam are optional, but a name the department does not have is as much a
@@ -517,30 +455,12 @@ class WorkerService:
             # It is an error the user must fix, and is never skippable — silently picking one of two
             # identical rows would be a coin flip over which one's details win.
             if (first_seen := seen_emails.get(data.email)) is not None:
-                results.append(
-                    WorkerImportRowResult(
-                        line_number=line_number,
-                        status="error",
-                        name=name,
-                        email=data.email,
-                        field="email",
-                        value=data.email,
-                        error=f"Same email as line {first_seen} in this file",
-                    )
-                )
+                error = f"Same email as line {first_seen} in this file"
+                results.append(self._import_error(line_number, name, data.email, "email", data.email, error))
                 continue
             if (first_seen := seen_phones.get(data.phone)) is not None:
-                results.append(
-                    WorkerImportRowResult(
-                        line_number=line_number,
-                        status="error",
-                        name=name,
-                        email=data.email,
-                        field="phone",
-                        value=data.phone,
-                        error=f"Same phone number as line {first_seen} in this file",
-                    )
-                )
+                error = f"Same phone number as line {first_seen} in this file"
+                results.append(self._import_error(line_number, name, data.email, "phone", data.phone, error))
                 continue
             seen_emails[data.email] = line_number
             seen_phones[data.phone] = line_number
@@ -671,7 +591,8 @@ class WorkerService:
             WorkerResponse: The updated worker data with roles.
 
         Raises:
-            ValueError: If worker not found or update fails.
+            NotFoundError: If the worker does not exist.
+            AppError: If the update fails.
         """
         # bind the method and worker_id for better traceability in logs
         log = self.logger.bind(
@@ -749,7 +670,8 @@ class WorkerService:
             WorkerResponse: The updated worker with is_active=False.
 
         Raises:
-            ValueError: If worker not found or deactivation fails.
+            NotFoundError: If the worker does not exist.
+            AppError: If the deactivation fails.
         """
         # bind the method and worker_id for better traceability in logs
         log = self.logger.bind(method="deactivate_worker", worker_id=str(worker_id))
@@ -835,22 +757,6 @@ class WorkerService:
             raise AppError(f"Failed to delete worker {worker_id}")
         log.info("worker_deleted", email=mask_email(worker.email))
 
-    def search_workers(self, query: str) -> list[WorkerResponse]:
-        """Search for workers by name or email.
-
-        Performs case-insensitive partial matching on first name, last name and email.
-
-        Args:
-            query: Search term to match against worker names and emails.
-
-        Returns:
-            list[WorkerResponse]: The first page of workers matching the search query.
-        """
-        log = self.logger.bind(method="search_workers")
-        workers, _ = self.worker_repo.search(query)
-        log.info("worker_search", results=len(workers))
-        return workers
-
     def get_worker_departments(self, worker_id: UUID) -> list[DepartmentResponse]:
         """Retrieve all departments a worker is assigned to.
 
@@ -927,6 +833,14 @@ class WorkerService:
         managed_dept_ids = {dept.id for dept in self.department_repo.get_departments_by_hod(worker_id)}
         managed_dept_ids |= set(self.department_repo.get_assistant_hod_department_ids(worker_id))
         return managed_dept_ids
+
+    def actor_id(self, token: TokenPayload) -> UUID | None:
+        """The worker to record as having done something, or None for an admin.
+
+        An admin need not have a worker profile at all, so resolving one is skipped for them rather
+        than allowed to fail; everyone else must have one (see `get_worker_for_token`).
+        """
+        return None if token.role == UserRole.ADMIN else self.get_worker_for_token(token).id
 
     def get_worker_for_token(self, token: TokenPayload) -> WorkerResponse:
         """Resolve the worker profile for the authenticated user described by a token.
@@ -1051,8 +965,8 @@ class WorkerService:
         """Ensure the requesting user may act on the given worker's behalf.
 
         Anyone may act on themselves; admins may act on anyone; HODs and assistant HODs may act on
-        workers in the departments they manage. Used for the things a worker owns about themselves —
-        their availability, and confirming or declining their own assignments.
+        workers in the departments they manage. Used for the things a worker owns about themselves,
+        such as their availability.
 
         The self-check comes first on purpose. Routed through the department branch, an HOD failed
         ``can_manage_worker(actor.id, actor.id)`` unless they happened to also be a member of a

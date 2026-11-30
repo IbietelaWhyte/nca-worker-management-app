@@ -267,8 +267,7 @@ def set_monthly_leads(
         MonthlyLeadsResponse: The month as it now stands.
     """
     worker_service.authorize_create_assignment(current_user, department_id)
-    actor = None if current_user.role == UserRole.ADMIN else worker_service.get_worker_for_token(current_user)
-    return lead_service.set_leads(department_id, data.month, data.worker_ids, actor.id if actor else None)
+    return lead_service.set_leads(department_id, data.month, data.worker_ids, worker_service.actor_id(current_user))
 
 
 @router.get("/{department_id}/availability-prompts", response_model=list[AvailabilityPromptResponse])
@@ -318,8 +317,7 @@ def create_availability_prompt(
         AvailabilityPromptResponse: The stored prompt.
     """
     worker_service.authorize_create_assignment(current_user, department_id)
-    actor = None if current_user.role == UserRole.ADMIN else worker_service.get_worker_for_token(current_user)
-    return prompt_service.create_prompt(department_id, data, created_by=actor.id if actor else None)
+    return prompt_service.create_prompt(department_id, data, created_by=worker_service.actor_id(current_user))
 
 
 @router.post("/{department_id}/availability-prompts/send", response_model=PromptSendResult)

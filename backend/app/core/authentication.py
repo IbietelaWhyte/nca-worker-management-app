@@ -72,10 +72,10 @@ def _kid_in_jwks(jwks: dict[str, Any], kid: str) -> bool:
 async def verify_token(
     credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
 ) -> TokenPayload:
-    """
-    Verifies a Supabase JWT and returns the token payload.
-    Supabase signs JWTs with the JWT secret found in:
-    Supabase dashboard → Project Settings → API → JWT Secret
+    """Verify a Supabase JWT against the project's JWKS and return its payload.
+
+    The signing key is chosen by the token's `kid`; an unknown `kid` triggers one rate-limited
+    JWKS refresh, so a rotated key is picked up without a restart. There is no shared JWT secret.
     """
     log = logger.bind(method="verify_token")
     token = credentials.credentials
