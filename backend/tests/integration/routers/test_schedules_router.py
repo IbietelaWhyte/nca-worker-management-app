@@ -613,6 +613,38 @@ class TestListAssignableWorkers:
         mock_schedule_service.get_assignable_workers.assert_not_called()
 
 
+class TestAuthorizesAgainstTheOwningDepartment:
+    """The routes resolve the department cheaply (no embedded workers) and authorize against it."""
+
+    def test_a_schedule_route_uses_the_schedules_department(self, mock_schedule_service, mock_worker_service):
+        department_id, schedule_id = uuid4(), uuid4()
+        mock_schedule_service.department_for_schedule.return_value = department_id
+        mock_schedule_service.get_assignable_workers.return_value = []
+        client = make_client(
+            role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
+        )
+
+        client.get(f"/api/v1/schedules/{schedule_id}/assignable-workers")
+
+        mock_schedule_service.department_for_schedule.assert_called_once_with(schedule_id)
+        assert mock_worker_service.authorize_create_assignment.call_args.args[1] == department_id
+        mock_schedule_service.get_schedule.assert_not_called()
+
+    def test_an_assignment_route_uses_its_rotas_department(self, mock_schedule_service, mock_worker_service):
+        department_id, assignment_id = uuid4(), uuid4()
+        mock_schedule_service.department_for_assignment.return_value = department_id
+        mock_schedule_service.remove_assignment.return_value = _edit_result(make_schedule())
+        client = make_client(
+            role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
+        )
+
+        client.delete(f"/api/v1/schedules/assignments/{assignment_id}")
+
+        mock_schedule_service.department_for_assignment.assert_called_once_with(assignment_id)
+        assert mock_worker_service.authorize_create_assignment.call_args.args[1] == department_id
+        mock_schedule_service.get_schedule.assert_not_called()
+
+
 class TestAddAssignment:
     def test_returns_201_with_the_whole_schedule(self, mock_schedule_service, mock_worker_service):
         schedule = make_schedule()
@@ -701,7 +733,7 @@ class TestReplaceAssignmentWorker:
         mock_schedule_service.replace_assignment_worker.assert_called_once_with(assignment.id, worker_id)
 
     def test_returns_404_for_an_unknown_assignment(self, mock_schedule_service, mock_worker_service):
-        mock_schedule_service.get_assignment.side_effect = NotFoundError("not found")
+        mock_schedule_service.department_for_assignment.side_effect = NotFoundError("not found")
         client = make_client(
             role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
         )

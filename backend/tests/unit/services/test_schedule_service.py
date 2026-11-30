@@ -2065,3 +2065,31 @@ class TestAssignableWorkerFairness:
         self._history(mock_schedule_repo)
         service.get_assignable_workers(edit.schedule.id)
         mock_schedule_repo.get_assignment_history_for_workers.assert_called_once()
+
+
+class TestDepartmentLookups:
+    """What the router authorizes against, read without embedding every worker."""
+
+    def test_a_schedules_department_comes_from_the_bare_row(self, service, mock_schedule_repo):
+        schedule = make_schedule()
+        mock_schedule_repo.get_by_id.return_value = schedule
+
+        assert service.department_for_schedule(schedule.id) == schedule.department_id
+        mock_schedule_repo.get_with_assignments.assert_not_called()
+
+    def test_an_unknown_schedule_is_not_found(self, service, mock_schedule_repo):
+        mock_schedule_repo.get_by_id.return_value = None
+        with pytest.raises(NotFoundError):
+            service.department_for_schedule(uuid4())
+
+    def test_an_assignments_department_is_one_read(self, service, mock_schedule_repo):
+        schedule = make_schedule()
+        mock_schedule_repo.get_assignment_with_schedule.return_value = make_assignment(schedules=schedule)
+
+        assert service.department_for_assignment(uuid4()) == schedule.department_id
+        mock_schedule_repo.get_by_id.assert_not_called()
+
+    def test_an_unknown_assignment_is_not_found(self, service, mock_schedule_repo):
+        mock_schedule_repo.get_assignment_with_schedule.return_value = None
+        with pytest.raises(NotFoundError):
+            service.department_for_assignment(uuid4())

@@ -832,6 +832,14 @@ class WorkerService:
         managed_dept_ids |= set(self.department_repo.get_assistant_hod_department_ids(worker_id))
         return managed_dept_ids
 
+    def actor_id(self, token: TokenPayload) -> UUID | None:
+        """The worker to record as having done something, or None for an admin.
+
+        An admin need not have a worker profile at all, so resolving one is skipped for them rather
+        than allowed to fail; everyone else must have one (see `get_worker_for_token`).
+        """
+        return None if token.role == UserRole.ADMIN else self.get_worker_for_token(token).id
+
     def get_worker_for_token(self, token: TokenPayload) -> WorkerResponse:
         """Resolve the worker profile for the authenticated user described by a token.
 

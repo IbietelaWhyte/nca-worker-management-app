@@ -473,6 +473,31 @@ class ScheduleService:
 
         return self.schedule_repo.get_with_assignments(schedule.id)
 
+    def department_for_schedule(self, schedule_id: UUID) -> UUID:
+        """Which department a rota belongs to, so the router can authorize against it.
+
+        Reads the bare row: `get_schedule` embeds every assignment and worker, which authorization
+        does not need. Mirrors `AttendanceService.department_for_schedule`.
+
+        Raises:
+            NotFoundError: If the schedule is gone.
+        """
+        schedule = self.schedule_repo.get_by_id(schedule_id)
+        if not schedule:
+            raise NotFoundError(f"Schedule {schedule_id} not found")
+        return schedule.department_id
+
+    def department_for_assignment(self, assignment_id: UUID) -> UUID:
+        """Which department's rota a duty sits on, in one read, so the router can authorize.
+
+        Raises:
+            NotFoundError: If the assignment or its schedule is gone.
+        """
+        assignment = self.schedule_repo.get_assignment_with_schedule(assignment_id)
+        if not assignment or not assignment.schedules:
+            raise NotFoundError(f"Assignment {assignment_id} not found")
+        return assignment.schedules.department_id
+
     def get_assignment(self, assignment_id: UUID) -> AssignmentResponse:
         """Fetch one assignment, with its worker, subteam and role embedded.
 

@@ -435,6 +435,21 @@ class TestCanManageWorker:
         mock_department_repo.get_departments_for_worker.assert_not_called()
 
 
+class TestActorId:
+    """Who to record as having done something: the caller's worker, or nobody for an admin."""
+
+    def test_an_admin_is_recorded_as_nobody(self, service, mock_worker_repo):
+        # An admin need not have a worker profile; resolving one would fail rather than help.
+        assert service.actor_id(_token(role=UserRole.ADMIN)) is None
+        mock_worker_repo.get_by_auth_user_id.assert_not_called()
+
+    def test_a_head_is_recorded_as_their_worker(self, service, mock_worker_repo):
+        worker = make_worker()
+        mock_worker_repo.get_by_auth_user_id.return_value = worker
+
+        assert service.actor_id(_token(role=UserRole.HOD)) == worker.id
+
+
 class TestGetWorkerForToken:
     def test_returns_the_worker_linked_to_the_login(self, service, mock_worker_repo):
         worker = make_worker()

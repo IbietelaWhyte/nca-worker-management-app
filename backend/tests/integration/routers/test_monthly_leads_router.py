@@ -67,7 +67,7 @@ class TestSetMonthlyLeads:
     def test_hod_sets_leads_normalised_to_the_first(self, mock_lead_service, mock_worker_service):
         dept_id, worker_id = uuid4(), uuid4()
         actor = make_worker()
-        mock_worker_service.get_worker_for_token.return_value = actor
+        mock_worker_service.actor_id.return_value = actor.id
         client = make_client(
             role=UserRole.HOD, worker_service=mock_worker_service, monthly_lead_service=mock_lead_service
         )
@@ -79,7 +79,9 @@ class TestSetMonthlyLeads:
         mock_lead_service.set_leads.assert_called_once_with(dept_id, date(2026, 11, 1), [worker_id], actor.id)
 
     def test_admin_is_recorded_as_nobody(self, mock_lead_service, mock_worker_service):
+        # The admin-means-nobody rule itself is WorkerService.actor_id's, tested there.
         dept_id = uuid4()
+        mock_worker_service.actor_id.return_value = None
         client = make_client(
             role=UserRole.ADMIN, worker_service=mock_worker_service, monthly_lead_service=mock_lead_service
         )
@@ -87,7 +89,6 @@ class TestSetMonthlyLeads:
         response = client.put(f"/api/v1/departments/{dept_id}/monthly-leads", json=self._body())
 
         assert response.status_code == 200
-        mock_worker_service.get_worker_for_token.assert_not_called()
         mock_lead_service.set_leads.assert_called_once_with(dept_id, date(2026, 11, 1), [], None)
 
     def test_returns_403_for_worker_role(self, mock_lead_service, mock_worker_service):
