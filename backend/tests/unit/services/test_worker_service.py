@@ -2,12 +2,13 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic import ValidationError
 from supabase_auth.errors import AuthApiError
 
 from app.core.config import settings
 from app.core.exceptions import AppError, BadRequestError, ConflictError, NotFoundError, PermissionDeniedError
 from app.schemas.models import TokenPayload, UserRole, WorkerStatus
-from app.schemas.workers.models import WorkerContactMatch, WorkerCreate, WorkerUpdate
+from app.schemas.workers.models import WorkerContactMatch, WorkerCreate, WorkerImportRow, WorkerUpdate
 from app.service.workers.service import WorkerService
 from tests.unit.services.conftest import (
     make_assignment,
@@ -823,6 +824,22 @@ class TestImportWorkers:
         mock_department_repo.assign_workers.assert_called_once_with(
             dept_id, [w.id for w in created], placements={w.id: (None, None) for w in created}
         )
+
+    def test_a_long_name_uses_the_volunteer_wording(self, service):
+        # _VALIDATION_MESSAGES is keyed on Pydantic's error type, so the type must stay
+        # string_too_long or the spreadsheet user sees Pydantic's own text instead of this.
+        result = service.import_workers(_csv(f"{'x' * 101},Lee,a@example.com,+14165550111"), uuid4(), dry_run=True)
+
+        [row] = result.results
+        assert (row.status, row.field, row.error) == ("error", "first_name", "Is too long (maximum 100 characters)")
+
+    @pytest.mark.parametrize("first_name,error_type", [("   ", "string_too_short"), ("x" * 101, "string_too_long")])
+    def test_name_errors_keep_the_types_the_message_map_knows(self, first_name, error_type):
+        # A BeforeValidator beside Field(min_length) turns these into a generic too_short /
+        # too_long that _VALIDATION_MESSAGES does not map.
+        with pytest.raises(ValidationError) as caught:
+            WorkerImportRow(first_name=first_name, last_name="Lee", email="a@example.com", phone="4165550111")
+        assert [e["type"] for e in caught.value.errors()] == [error_type]
 
     def test_reports_spreadsheet_line_numbers(self, service, mock_worker_repo):
         # The header is line 1, so the first data row must report as line 2 — otherwise the user is

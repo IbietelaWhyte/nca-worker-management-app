@@ -35,6 +35,7 @@ from app.schemas.schedules.models import (
     PlannedAssignment,
     PlannedGroup,
     Schedule,
+    ScheduleBase,
     ScheduleCreate,
     ScheduleEditResult,
     ScheduleResponse,
@@ -111,7 +112,7 @@ def _subteam_for_assignment(
 
 
 def _schedule_row(
-    data: ScheduleCreate | MonthlyScheduleCommitRequest,
+    data: ScheduleBase,
     *,
     scheduled_date: date,
     subteam_id: str | None,

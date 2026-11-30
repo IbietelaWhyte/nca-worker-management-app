@@ -94,8 +94,8 @@ def finalize_month(
 @router.delete("/departments/{department_id}/month", response_model=MonthActionResult)
 def delete_month(
     department_id: UUID,
-    year: int = Query(ge=2020, le=2100),
-    month: int = Query(ge=1, le=12),
+    # ?year=&month= with MonthRef's bounds, declared once on the model.
+    month: MonthRef = Depends(),
     schedule_status: ScheduleStatus = Query(alias="status"),
     token: TokenPayload = HODUser,
     service: ScheduleService = Depends(get_schedule_service),
@@ -103,7 +103,7 @@ def delete_month(
 ) -> MonthActionResult:
     """Delete a month's drafts, or its upcoming finalized rotas (texting whoever had been told)."""
     worker_service.authorize_create_assignment(token, department_id)
-    return service.delete_month(department_id, MonthRef(year=year, month=month), schedule_status)
+    return service.delete_month(department_id, month, schedule_status)
 
 
 @router.post("/{schedule_id}/finalize", response_model=ScheduleResponse)

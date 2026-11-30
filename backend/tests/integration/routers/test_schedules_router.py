@@ -13,6 +13,7 @@ from app.schemas.schedules.models import (
     MonthActionResult,
     MonthlySchedulePreview,
     MonthlyScheduleResult,
+    MonthRef,
     ScheduleEditResult,
     ScheduleStatus,
     SkippedDate,
@@ -256,6 +257,28 @@ class TestReminderTime:
         )
         assert response.status_code == 422
         assert "between 07:00 and 21:00" in response.text
+
+
+class TestSingleDateTimes:
+    def test_an_end_before_the_start_is_a_422_not_a_database_error(self, mock_schedule_service):
+        # The single-date request now shares the monthly base and its time check; before, this
+        # reached Postgres' chk_times and came back as a 500.
+        client = make_client(role=UserRole.HOD, schedule_service=mock_schedule_service)
+        response = client.post(
+            "/api/v1/schedules/generate",
+            json={
+                "department_id": str(uuid4()),
+                "scope": "department_only",
+                "title": "Sunday Service",
+                "scheduled_date": "2026-03-15",
+                "start_time": "11:00:00",
+                "end_time": "09:00:00",
+                "reminder_days_before": [1],
+            },
+        )
+        assert response.status_code == 422
+        assert "end_time must be after start_time" in response.text
+        mock_schedule_service.generate_schedule.assert_not_called()
 
 
 class TestReminderOptions:
@@ -859,7 +882,16 @@ class TestDrafts:
 
         response = client.delete(f"/api/v1/schedules/departments/{uuid4()}/month?year=2026&month=3&status=final")
         assert response.status_code == 200
+        assert mock_schedule_service.delete_month.call_args.args[1] == MonthRef(year=2026, month=3)
         assert mock_schedule_service.delete_month.call_args.args[2] == ScheduleStatus.FINAL
+
+    @pytest.mark.parametrize("query", ["year=2026&month=13", "year=1999&month=3", "month=3"])
+    def test_deleting_a_month_keeps_the_month_bounds(self, mock_schedule_service, query):
+        # Year and month now come from MonthRef, so its bounds are the route's bounds.
+        client = make_client(role=UserRole.HOD, schedule_service=mock_schedule_service)
+        response = client.delete(f"/api/v1/schedules/departments/{uuid4()}/month?{query}&status=final")
+        assert response.status_code == 422
+        mock_schedule_service.delete_month.assert_not_called()
 
     @pytest.mark.parametrize(
         ("method", "path"),
