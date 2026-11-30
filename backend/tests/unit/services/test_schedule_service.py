@@ -1545,6 +1545,19 @@ class TestAddAssignment:
 
         assert any("already on another rota" in w for w in result.warnings)
 
+    def test_does_not_count_the_rota_it_is_adding_to(self, service, edit, mock_schedule_repo):
+        # Regression: the clash check ran after the insert, found the worker on this very rota,
+        # and told the head "already on another rota" on every add. Once the row is written the
+        # date read includes them, so only a check made before the write can tell.
+        worker = edit.spare[0]
+        mock_schedule_repo.get_workers_scheduled_in_range.side_effect = lambda start, end: (
+            {start: {worker.id}} if mock_schedule_repo.create_assignment.called else {}
+        )
+
+        result = service.add_assignment(edit.schedule.id, worker.id)
+
+        assert not any("another rota" in w for w in result.warnings)
+
     def test_maps_a_concurrent_duplicate_to_a_conflict(self, service, edit, mock_schedule_repo):
         # Two heads editing the same rota at once: unique (schedule_id, worker_id) is what
         # actually decides it, and 23505 has to read as a conflict rather than a 500.
@@ -1555,6 +1568,20 @@ class TestAddAssignment:
 
 
 class TestReplaceAssignmentWorker:
+    def test_does_not_count_the_rota_it_is_swapping_onto(self, service, edit, mock_schedule_repo):
+        # The same regression as adding: checked after the reassign, the incoming worker was
+        # always "already on another rota".
+        assignment = edit.assignment_of(edit.on_rota[0])
+        incoming = edit.spare[0]
+        mock_schedule_repo.get_assignment_with_schedule.return_value = assignment
+        mock_schedule_repo.get_workers_scheduled_in_range.side_effect = lambda start, end: (
+            {start: {incoming.id}} if mock_schedule_repo.reassign_assignment.called else {}
+        )
+
+        result = service.replace_assignment_worker(assignment.id, incoming.id)
+
+        assert not any("another rota" in w for w in result.warnings)
+
     def test_swaps_the_worker_on_the_row(self, service, edit, mock_schedule_repo):
         assignment = edit.assignment_of(edit.on_rota[0])
         mock_schedule_repo.get_assignment_with_schedule.return_value = assignment

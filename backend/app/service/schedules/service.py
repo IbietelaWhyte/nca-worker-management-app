@@ -682,6 +682,9 @@ class ScheduleService:
 
         worker, subteam_id = self._eligible_worker(schedule, worker_id)
         role = self._resolve_worker_roles([worker_id], schedule.department_id).get(worker_id)
+        # Before the write: afterwards the worker is on this rota, and the "another rota that day"
+        # check would find them on it and warn on every single add.
+        warnings = self._clash_warnings(worker, schedule)
 
         try:
             assignment = self.schedule_repo.create_assignment(
@@ -694,7 +697,6 @@ class ScheduleService:
                 raise ConflictError("That worker is already on this rota.") from error
             raise
 
-        warnings = self._clash_warnings(worker, schedule)
         warnings += self._announce_assignment(assignment.id, worker, schedule, subteam_id)
         log.info("assignment_added", assignment_id=str(assignment.id), warnings=len(warnings))
         return ScheduleEditResult(schedule=self.get_schedule(schedule_id), warnings=warnings)
@@ -736,6 +738,8 @@ class ScheduleService:
 
         incoming, subteam_id = self._eligible_worker(schedule, worker_id)
         role = self._resolve_worker_roles([worker_id], schedule.department_id).get(worker_id)
+        # Before the write, for the same reason as add_assignment.
+        warnings = self._clash_warnings(incoming, schedule)
 
         try:
             self.schedule_repo.reassign_assignment(assignment_id, worker_id, subteam_id, role.id if role else None)
@@ -744,7 +748,6 @@ class ScheduleService:
                 raise ConflictError("That worker is already on this rota.") from error
             raise
 
-        warnings = self._clash_warnings(incoming, schedule)
         warnings += self._announce_assignment(assignment_id, incoming, schedule, subteam_id)
         if outgoing:
             warnings += self._announce_cancellation(outgoing, schedule)
@@ -841,8 +844,8 @@ class ScheduleService:
         if worker.id in conflicts.lead_ids:
             month = schedule.scheduled_date.strftime("%B")
             warnings.append(f"{name} is {conflicts.lead_title} for {month}, so is normally left off this rota.")
-        # Safe without excluding this schedule: both callers have already established that the
-        # worker is not on it, so any hit on the date is a different rota.
+        # Safe without excluding this schedule only because both callers run this before writing:
+        # they have established the worker is not on this rota yet, so any hit is a different one.
         if worker.id in conflicts.busy:
             warnings.append(f"{name} is already on another rota on {when}.")
         return warnings
