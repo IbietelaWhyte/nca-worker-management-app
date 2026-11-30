@@ -51,7 +51,6 @@ class Settings(BaseSettings):
     # Defaulted from the same resolution that picked the file above, so the two cannot drift:
     # a .env.production that forgets to set APP_ENV still reports production.
     app_env: str = _ENV_NAME
-    secret_key: str
     allowed_origins: list[str] = ["http://localhost:5173", "http://localhost:3000"]
     # Base URL for the links embedded in SMS. The default suits local development only —
     # a worker receiving a localhost link cannot open it, so _check_frontend_url below

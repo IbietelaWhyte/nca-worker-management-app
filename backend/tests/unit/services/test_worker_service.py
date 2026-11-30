@@ -355,16 +355,6 @@ class TestDeleteWorker:
             service.delete_worker(worker.id)
 
 
-class TestSearchWorkers:
-    def test_returns_matching_workers(self, service, mock_worker_repo):
-        workers = [make_worker(first_name="Samuel"), make_worker(first_name="Sara")]
-        mock_worker_repo.search.return_value = (workers, 2)
-
-        result = service.search_workers("sa")
-        assert len(result) == 2
-        mock_worker_repo.search.assert_called_once_with("sa")
-
-
 class TestUpdateWorkerAssistantHodDepartments:
     """Regression tests for the assistant_hod department diff in update_worker.
 
@@ -608,6 +598,17 @@ class TestAuthorizeCreateAssignment:
 
 
 class TestListVisibleWorkers:
+    def test_loads_every_workers_roles_in_one_batch(self, service, mock_worker_repo):
+        # One roles query for the page, not one per worker.
+        w1, w2 = make_worker(), make_worker()
+        mock_worker_repo.search.return_value = ([w1, w2], 2)
+        mock_worker_repo.get_roles_for_workers.return_value = {w1.id: [UserRole.HOD]}
+
+        result, _ = service.list_visible_workers(_token(role=UserRole.ADMIN))
+
+        mock_worker_repo.get_roles_for_workers.assert_called_once_with([w1.id, w2.id])
+        assert [w.roles for w in result] == [[UserRole.HOD], []]
+
     def test_admin_sees_all(self, service, mock_worker_repo):
         mock_worker_repo.search.return_value = ([make_worker(), make_worker()], 7)
         mock_worker_repo.get_roles_for_workers.return_value = {}
@@ -774,43 +775,6 @@ class TestUpdateWorkerRoles:
         service.update_worker(worker.id, WorkerUpdate(roles=[UserRole.WORKER, UserRole.HOD]))
 
         mock_worker_repo.replace_worker_roles.assert_called_once_with(worker.id, [UserRole.WORKER, UserRole.HOD])
-
-
-class TestBatchRoleLoading:
-    def test_get_all_workers_loads_roles_in_one_batch(self, service, mock_worker_repo):
-        w1, w2 = make_worker(), make_worker()
-        mock_worker_repo.get_all.return_value = [w1, w2]
-        mock_worker_repo.get_roles_for_workers.return_value = {
-            w1.id: [UserRole.WORKER],
-            w2.id: [UserRole.HOD],
-        }
-
-        result = service.get_all_workers()
-
-        # Single batched query, not one get_worker_roles per worker.
-        mock_worker_repo.get_roles_for_workers.assert_called_once_with([w1.id, w2.id])
-        mock_worker_repo.get_worker_roles.assert_not_called()
-        assert result[0].roles == [UserRole.WORKER]
-        assert result[1].roles == [UserRole.HOD]
-
-    def test_get_active_workers_loads_roles_in_one_batch(self, service, mock_worker_repo):
-        w1 = make_worker()
-        mock_worker_repo.get_active_workers.return_value = [w1]
-        mock_worker_repo.get_roles_for_workers.return_value = {}
-
-        result = service.get_active_workers()
-
-        mock_worker_repo.get_roles_for_workers.assert_called_once_with([w1.id])
-        mock_worker_repo.get_worker_roles.assert_not_called()
-        assert result[0].roles == []  # worker with no roles defaults to empty list
-
-    def test_get_all_workers_forwards_limit_and_offset(self, service, mock_worker_repo):
-        mock_worker_repo.get_all.return_value = []
-        mock_worker_repo.get_roles_for_workers.return_value = {}
-
-        service.get_all_workers(limit=5, offset=10)
-
-        mock_worker_repo.get_all.assert_called_once_with(limit=5, offset=10)
 
 
 def _csv(rows: str) -> bytes:

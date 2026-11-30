@@ -906,35 +906,6 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
             log.warning("assignment_not_found")
         return deleted
 
-    def delete_assignments_for_schedule(self, schedule_id: UUID) -> bool:
-        """
-        Delete all worker assignments associated with a specific schedule.
-
-        This method removes all assignment records linked to a schedule, typically used
-        when deleting a schedule or when regenerating assignments for a schedule.
-
-        Args:
-            schedule_id (UUID): The unique identifier of the schedule whose assignments
-                               should be deleted.
-
-        Returns:
-            bool: True if one or more assignments were deleted, False if no assignments
-                 existed for the schedule.
-        """
-        log = self.logger.bind(method="delete_assignments_for_schedule", schedule_id=str(schedule_id))
-        response = (
-            self.client.table(q.ASSIGNMENTS_TABLE)
-            .delete()
-            .eq(q.AssignmentColumns.SCHEDULE_ID, str(schedule_id))
-            .execute()
-        )
-        deleted = len(response.data) > 0
-        if deleted:
-            log.info("assignments_deleted", count=len(response.data))
-        else:
-            log.debug("no_assignments_to_delete")
-        return deleted
-
     def get_assignments_due_for_reminder(self, check_at: datetime) -> list[DueReminder]:
         """
         Retrieve every reminder due at a given instant.

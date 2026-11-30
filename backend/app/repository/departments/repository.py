@@ -296,8 +296,8 @@ class DepartmentRepository(BaseRepository[DepartmentResponse]):
             self.client.table(q.ASSISTANT_HOD_JUNCTION_TABLE)
             .insert(
                 {
-                    "worker_id": str(worker_id),
-                    "department_id": str(department_id),
+                    q.AssistantHodJunctionColumns.WORKER_ID: str(worker_id),
+                    q.AssistantHodJunctionColumns.DEPARTMENT_ID: str(department_id),
                 }
             )
             .execute()
@@ -327,10 +327,10 @@ class DepartmentRepository(BaseRepository[DepartmentResponse]):
             method="remove_assistant_hod", worker_id=str(worker_id), department_id=str(department_id)
         )
         response = (
-            self.client.table("department_assistant_hods")
+            self.client.table(q.ASSISTANT_HOD_JUNCTION_TABLE)
             .delete()
-            .eq("worker_id", str(worker_id))
-            .eq("department_id", str(department_id))
+            .eq(q.AssistantHodJunctionColumns.WORKER_ID, str(worker_id))
+            .eq(q.AssistantHodJunctionColumns.DEPARTMENT_ID, str(department_id))
             .execute()
         )
         success = len(response.data) > 0
@@ -357,7 +357,7 @@ class DepartmentRepository(BaseRepository[DepartmentResponse]):
         response = (
             self.client.table(q.ASSISTANT_HOD_JUNCTION_TABLE)
             .select(q.SELECT_ASSISTANT_HOD_DEPARTMENTS)
-            .eq("worker_id", str(worker_id))
+            .eq(q.AssistantHodJunctionColumns.WORKER_ID, str(worker_id))
             .execute()
         )
         rows = (
@@ -385,33 +385,11 @@ class DepartmentRepository(BaseRepository[DepartmentResponse]):
         log = self.logger.bind(method="get_assistant_hod_department_ids", worker_id=str(worker_id))
         response = (
             self.client.table(q.ASSISTANT_HOD_JUNCTION_TABLE)
-            .select("department_id")
-            .eq("worker_id", str(worker_id))
+            .select(q.AssistantHodJunctionColumns.DEPARTMENT_ID)
+            .eq(q.AssistantHodJunctionColumns.WORKER_ID, str(worker_id))
             .execute()
         )
         rows: list[dict[str, Any]] = response.data or []  # type: ignore[assignment]
-        department_ids = [UUID(row["department_id"]) for row in rows]
+        department_ids = [UUID(row[q.AssistantHodJunctionColumns.DEPARTMENT_ID]) for row in rows]
         log.debug("fetched_assistant_hod_department_ids", count=len(department_ids))
         return department_ids
-
-    def get_department_assistant_hods(self, department_id: UUID) -> list[UUID]:
-        """
-        Get all worker IDs who are assistant HODs for a specific department.
-
-        Args:
-            department_id (UUID): The unique identifier of the department.
-
-        Returns:
-            list[UUID]: List of worker IDs who are assistant HODs for this department.
-        """
-        log = self.logger.bind(method="get_department_assistant_hods", department_id=str(department_id))
-        response = (
-            self.client.table("department_assistant_hods")
-            .select("worker_id")
-            .eq("department_id", str(department_id))
-            .execute()
-        )
-        rows: list[dict[str, Any]] = response.data or []  # type: ignore[assignment]
-        worker_ids = [UUID(row["worker_id"]) for row in rows]
-        log.debug("fetched_department_assistant_hods", count=len(worker_ids))
-        return worker_ids

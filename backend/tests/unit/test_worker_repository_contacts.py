@@ -8,20 +8,6 @@ def _make_repo() -> tuple[WorkerRepository, MagicMock]:
     return WorkerRepository(MagicMock()), None  # type: ignore[return-value]
 
 
-class TestGetActiveWorkers:
-    def test_filters_on_is_active_not_a_status_column(self):
-        # Regression: this filtered .eq("status", "active"), but workers has no status column — only
-        # is_active. Every admin call to GET /workers?active_only=true returned a 500. The service
-        # tests mock the repository, so only a call-chain assertion catches it.
-        client = MagicMock()
-        client.table.return_value.select.return_value.eq.return_value.execute.return_value.data = []
-        repo = WorkerRepository(client)
-
-        repo.get_active_workers()
-
-        assert client.table.return_value.select.return_value.eq.call_args.args == ("is_active", True)
-
-
 class TestGetContactIndex:
     def test_keys_on_lowercased_email_and_normalized_phone(self):
         worker_id = uuid4()

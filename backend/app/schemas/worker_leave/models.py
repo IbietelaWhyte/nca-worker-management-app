@@ -18,11 +18,6 @@ class WorkerLeave(BaseModel):
     created_by: UUID | None = None
     created_at: datetime
 
-    @property
-    def covers_today(self) -> bool:
-        """Whether this leave is running right now."""
-        return self.covers(date.today())
-
     def covers(self, day: date) -> bool:
         """Whether this leave covers a given date.
 

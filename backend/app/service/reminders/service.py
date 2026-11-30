@@ -10,7 +10,6 @@ from app.core.exceptions import BadRequestError
 from app.core.logging import get_logger
 from app.repository.departments.repository import DepartmentRepository
 from app.repository.schedules.repository import ScheduleRepository
-from app.repository.workers.repository import WorkerRepository
 from app.schemas.schedules.models import AssignmentResponse, DueReminder, Schedule
 from app.schemas.workers.models import WorkerResponse
 from app.service.availability_prompts.service import AvailabilityPromptService
@@ -34,7 +33,6 @@ class ReminderService:
         self,
         schedule_repo: ScheduleRepository,
         sms_service: SMSService,
-        worker_repo: WorkerRepository,
         department_repo: DepartmentRepository,
         prompt_service: AvailabilityPromptService | None = None,
     ) -> None:
@@ -43,7 +41,6 @@ class ReminderService:
         Args:
             schedule_repo: Repository for schedule database operations.
             sms_service: Service for sending SMS notifications.
-            worker_repo: Repository for worker database operations.
             department_repo: Repository for departments, to name the team in a message.
             prompt_service: Optional service for availability prompts. This service owns the only
                            scheduler in the process, so the daily prompt sweep is registered here
@@ -51,7 +48,6 @@ class ReminderService:
         """
         self.schedule_repo = schedule_repo
         self.sms_service = sms_service
-        self.worker_repo = worker_repo
         self.department_repo = department_repo
         self.prompt_service = prompt_service
         # Created lazily in start(): this service is also constructed per-request to back the

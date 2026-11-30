@@ -65,20 +65,6 @@ class DepartmentService:
         log.info("fetched_all_departments", count=len(depts), total=total)
         return depts, total
 
-    def get_departments_by_hod(self, hod_id: UUID) -> list[DepartmentResponse]:
-        """Retrieve all departments where a worker is the Head of Department (HOD).
-
-        Args:
-            hod_id: Unique identifier of the worker who is an HOD.
-
-        Returns:
-            list[DepartmentResponse]: List of departments where the worker is HOD.
-        """
-        log = self.logger.bind(method="get_departments_by_hod", hod_id=str(hod_id))
-        depts = self.department_repo.get_departments_by_hod(hod_id)
-        log.info("fetched_departments_by_hod", count=len(depts))
-        return depts
-
     def get_department_with_workers(self, department_id: UUID) -> DepartmentWithWorkersResponse:
         """Retrieve a department with all assigned workers embedded.
 
@@ -216,80 +202,3 @@ class DepartmentService:
             raise AppError(f"Failed to set HOD for department {department_id}")
         log.info("hod_assigned")
         return updated
-
-    def assign_assistant_hod(self, department_id: UUID, worker_id: UUID) -> None:
-        """Assign an Assistant Head of Department (Assistant HOD) to a department.
-
-        Args:
-            department_id: Unique identifier of the department.
-            worker_id: Unique identifier of the worker to set as Assistant HOD.
-
-        Returns:
-            None
-
-        Raises:
-            ValueError: If department not found or Assistant HOD assignment fails.
-        """
-        log = self.logger.bind(
-            method="assign_assistant_hod", department_id=str(department_id), worker_id=str(worker_id)
-        )
-        self.get_department(department_id)
-        updated = self.department_repo.assign_assistant_hod(department_id, worker_id)
-        if not updated:
-            log.error("assign_assistant_hod_failed")
-            raise AppError(f"Failed to assign Assistant HOD for department {department_id}")
-        log.info("assistant_hod_assigned")
-
-    def remove_assistant_hod(self, department_id: UUID, worker_id: UUID) -> None:
-        """Remove an Assistant Head of Department (Assistant HOD) assignment from a department.
-
-        Args:
-            department_id: Unique identifier of the department.
-            worker_id: Unique identifier of the worker to remove as Assistant HOD.
-
-        Raises:
-            ValueError: If department not found or Assistant HOD removal fails.
-        """
-        log = self.logger.bind(
-            method="remove_assistant_hod", department_id=str(department_id), worker_id=str(worker_id)
-        )
-        self.get_department(department_id)
-        removed = self.department_repo.remove_assistant_hod(department_id, worker_id)
-        if not removed:
-            log.error("remove_assistant_hod_failed")
-            raise AppError(f"Failed to remove Assistant HOD for department {department_id}")
-        log.info("assistant_hod_removed")
-
-    def get_assistant_hod_departments(self, worker_id: UUID) -> list[DepartmentResponse]:
-        """Retrieve all departments where a worker is an Assistant Head of Department (Assistant HOD).
-
-        Args:
-            worker_id: Unique identifier of the worker who is an Assistant HOD.
-
-        Returns:
-            list[DepartmentResponse]: A list of all departments where the worker is an Assistant HOD.
-                                     Returns an empty list if the worker is not an Assistant HOD of
-                                     any departments.
-        """
-        log = self.logger.bind(method="get_assistant_hod_departments", worker_id=str(worker_id))
-        departments = self.department_repo.get_assistant_hod_departments(worker_id)
-        log.debug("fetched_assistant_hod_departments", count=len(departments))
-        return departments
-
-    def get_assistant_hod_department_ids(self, worker_id: UUID) -> list[UUID]:
-        """Retrieve the IDs of all departments where a worker is an Assistant HOD.
-
-        Identifier-only counterpart to get_assistant_hod_departments, for callers that only need
-        the department IDs (e.g. permission checks comparing against a requested department set).
-
-        Args:
-            worker_id: Unique identifier of the worker who is an Assistant HOD.
-
-        Returns:
-            list[UUID]: A list of department IDs where the worker is an Assistant HOD. Returns an
-                        empty list if the worker is not an Assistant HOD of any departments.
-        """
-        log = self.logger.bind(method="get_assistant_hod_department_ids", worker_id=str(worker_id))
-        department_ids = self.department_repo.get_assistant_hod_department_ids(worker_id)
-        log.debug("fetched_assistant_hod_department_ids", count=len(department_ids))
-        return department_ids

@@ -97,20 +97,6 @@ class WorkerRepository(BaseRepository[WorkerResponse]):
             log.debug("worker_not_found_by_phone")
         return worker
 
-    def get_active_workers(self) -> list[WorkerResponse]:
-        """
-        Retrieve all active workers.
-
-        Returns:
-            list[WorkerResponse]: A list of WorkerResponse model instances that are active. Returns an
-                         empty list if no active workers are found or if the response contains no data.
-        """
-        log = self.logger.bind(method="get_active_workers")
-        response = self.client.table(q.TABLE).select(q.SELECT_ALL).eq(q.Columns.IS_ACTIVE, True).execute()
-        workers = self._to_model_list(response.data or [])
-        log.debug("fetched_active_workers", count=len(workers))
-        return workers
-
     def get_workers_by_department(self, department_id: UUID) -> list[WorkerResponse]:
         """
         Retrieve all workers associated with a specific department.

@@ -103,8 +103,6 @@ class TestGenerateSchedule:
 
         mock_department_repo.get_by_id.return_value = dept
         mock_worker_repo.get_department_only_workers.return_value = workers
-        mock_availability_repo.get_by_worker_and_type.return_value = None
-        mock_availability_repo.get_by_worker_and_day.return_value = None
         mock_schedule_repo.get_existing_schedule.return_value = None
         mock_schedule_repo.create.return_value = schedule
         mock_schedule_repo.bulk_create_assignments.return_value = []
@@ -270,8 +268,6 @@ class TestRoleAutoFill:
 
         mock_department_repo.get_by_id.return_value = dept
         mock_worker_repo.get_department_only_workers.return_value = [worker]
-        mock_availability_repo.get_by_worker_and_type.return_value = None
-        mock_availability_repo.get_by_worker_and_day.return_value = None
         mock_schedule_repo.get_existing_schedule.return_value = None
         mock_schedule_repo.create.return_value = schedule
         mock_schedule_repo.bulk_create_assignments.return_value = []
@@ -299,8 +295,6 @@ class TestRoleAutoFill:
 
         mock_department_repo.get_by_id.return_value = dept
         mock_worker_repo.get_department_only_workers.return_value = [worker]
-        mock_availability_repo.get_by_worker_and_type.return_value = None
-        mock_availability_repo.get_by_worker_and_day.return_value = None
         mock_schedule_repo.get_existing_schedule.return_value = None
         mock_schedule_repo.create.return_value = schedule
         mock_schedule_repo.bulk_create_assignments.return_value = []
@@ -458,8 +452,6 @@ class TestPreviewMonthlySchedule:
         availability_repo.get_for_workers.assert_called_once()
         schedule_repo.get_workers_scheduled_in_range.assert_called_once()
         schedule_repo.get_assignment_history_for_workers.assert_called_once()
-        availability_repo.get_by_worker_and_day.assert_not_called()
-        availability_repo.get_by_worker_and_type.assert_not_called()
         schedule_repo.get_assignments_for_worker.assert_not_called()
         schedule_repo.get_workers_scheduled_on_date.assert_not_called()
 
@@ -908,8 +900,6 @@ class TestGenerateScheduleDepartmentAll:
             checkin.id: checkin_workers,
         }
         mock_worker_repo.get_by_email.return_value = make_worker()
-        mock_availability_repo.get_by_worker_and_type.return_value = None
-        mock_availability_repo.get_by_worker_and_day.return_value = None
         mock_schedule_repo.get_existing_schedule.return_value = None
         mock_schedule_repo.get_workers_scheduled_on_date.return_value = []
         mock_schedule_repo.get_assignments_for_worker.return_value = []

@@ -81,17 +81,6 @@ class SubteamService:
             raise NotFoundError(f"subteam {subteam_id} not found")
         return subteam
 
-    def get_all_subteams(self) -> list[SubteamResponse]:
-        """Retrieve all subteams.
-
-        Returns:
-            list[SubteamResponse]: List of all subteams in the system.
-        """
-        log = self.logger.bind(method="get_all_subteams")
-        subteams = self.subteam_repo.get_all()
-        log.info("fetched_all_subteams", count=len(subteams))
-        return subteams
-
     def get_subteam_with_workers(self, subteam_id: UUID) -> list[SubteamWithWorkersResponse]:
         """Retrieve a subteam with all assigned workers embedded.
 
@@ -227,28 +216,6 @@ class SubteamService:
         log.info(
             "worker_unassigned_from_subteam",
         )
-
-    def set_hod(self, subteam_id: UUID, worker_id: UUID) -> SubteamResponse:
-        """Set the Head of Department (HOD) for a subteam.
-
-        Args:
-            subteam_id: Unique identifier of the subteam.
-            worker_id: Unique identifier of the worker to set as HOD.
-
-        Returns:
-            SubteamResponse: The updated subteam with new HOD.
-
-        Raises:
-            ValueError: If subteam not found or HOD assignment fails.
-        """
-        log = self.logger.bind(method="set_hod", subteam_id=str(subteam_id), worker_id=str(worker_id))
-        self.get_subteam(subteam_id)
-        updated = self.subteam_repo.update(subteam_id, {"hod_id": str(worker_id)})
-        if not updated:
-            log.error("set_hod_failed")
-            raise AppError(f"Failed to set HOD for subteam {subteam_id}")
-        log.info("hod_assigned")
-        return updated
 
     def get_subteams_by_department(self, department_id: UUID) -> list[SubteamResponse]:
         """Retrieve all subteams belonging to a specific department.

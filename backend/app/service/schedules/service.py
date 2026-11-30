@@ -911,7 +911,6 @@ class ScheduleService:
 
     def delete_schedule(self, schedule_id: UUID) -> None:
         log = self.logger.bind(method="delete_schedule", schedule_id=str(schedule_id))
-        self.schedule_repo.delete_assignments_for_schedule(schedule_id)
         self.schedule_repo.delete(schedule_id)
         log.info("schedule_deleted")
 

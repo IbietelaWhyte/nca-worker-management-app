@@ -214,53 +214,6 @@ class WorkerService:
             worker.roles = roles_by_worker.get(worker.id, [])
         return workers
 
-    def get_all_workers(self, limit: int = 100, offset: int = 0) -> list[WorkerResponse]:
-        """Retrieve all workers (paginated), with their roles.
-
-        Args:
-            limit: Maximum number of workers to return.
-            offset: Number of workers to skip before returning results.
-
-        Returns:
-            list[WorkerResponse]: List of workers in the system with their roles.
-        """
-        # bind the method for better traceability in logs
-        log = self.logger.bind(method="get_all_workers", limit=limit, offset=offset)
-        workers = self._attach_roles(self.worker_repo.get_all(limit=limit, offset=offset))
-        log.info("fetched_all_workers", count=len(workers))
-        return workers
-
-    def get_active_workers(self) -> list[WorkerResponse]:
-        """Retrieve all active workers.
-
-        Returns:
-            list[WorkerResponse]: List of workers with active status and their roles.
-        """
-        # bind the method for better traceability in logs
-        log = self.logger.bind(method="get_active_workers")
-        workers = self._attach_roles(self.worker_repo.get_active_workers())
-
-        log.info("fetched_active_workers", count=len(workers))
-        return workers
-
-    def get_workers_by_department(self, department_id: UUID) -> list[WorkerResponse]:
-        """Retrieve all workers assigned to a specific department.
-
-        Args:
-            department_id: Unique identifier of the department.
-
-        Returns:
-            list[WorkerResponse]: List of workers in the department.
-        """
-        # bind the method and department_id for better traceability in logs
-        log = self.logger.bind(method="get_workers_by_department", department_id=str(department_id))
-        workers = self.worker_repo.get_workers_by_department(department_id)
-        log.info(
-            "fetched_workers_by_department",
-            count=len(workers),
-        )
-        return workers
-
     def create_worker(self, data: WorkerCreate) -> WorkerResponse:
         """Create a new worker.
 
@@ -834,22 +787,6 @@ class WorkerService:
             log.error("worker_deletion_failed")
             raise AppError(f"Failed to delete worker {worker_id}")
         log.info("worker_deleted", email=mask_email(worker.email))
-
-    def search_workers(self, query: str) -> list[WorkerResponse]:
-        """Search for workers by name or email.
-
-        Performs case-insensitive partial matching on first name, last name and email.
-
-        Args:
-            query: Search term to match against worker names and emails.
-
-        Returns:
-            list[WorkerResponse]: The first page of workers matching the search query.
-        """
-        log = self.logger.bind(method="search_workers")
-        workers, _ = self.worker_repo.search(query)
-        log.info("worker_search", results=len(workers))
-        return workers
 
     def get_worker_departments(self, worker_id: UUID) -> list[DepartmentResponse]:
         """Retrieve all departments a worker is assigned to.
