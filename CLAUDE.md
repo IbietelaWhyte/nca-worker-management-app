@@ -57,6 +57,8 @@ The API side mirrors it: `RequestLoggingMiddleware` stamps `nosniff`, `X-Frame-O
 
 CI installs the frontend with `npm ci` and fails on a high-severity advisory in a production dependency (`npm audit --omit=dev --audit-level=high`); dev-only tooling is left to Dependabot (`.github/dependabot.yml`, grouped weekly PRs for npm and uv, monthly for actions). Keep build-time CLIs like `shadcn` in `devDependencies` so they stay out of that audit.
 
+**`frontend/package.json` has an `overrides` entry pinning `@babel/plugin-transform-runtime` to `^7.29.0`, and it is load-bearing for installs.** `@vitejs/plugin-react` 6 lists `@rolldown/plugin-babel` as an *optional* peer (only for the React Compiler, which this app does not use), and that chain reaches a Babel 8 release candidate. npm's resolver walks it anyway and collides with the Babel 7 that `shadcn` pulls in, so `npm install` fails with ERESOLVE. The override keeps the optional chain on Babel 7, so nothing extra is installed. Don't replace it with `--legacy-peer-deps`, which would loosen every peer check. Drop it once `shadcn` moves to Babel 8 or the plugin stops reaching for a pre-release.
+
 `just install-hooks` installs a pre-commit hook that runs ruff check/format + mypy (backend) and prettier (frontend) (`scripts/install-hooks.sh`, copied from `.git-hooks/`). CI (`.github/workflows/ci.yml`) additionally enforces `ruff format --check` and runs the frontend build — formatting must be committed. Backend style: ruff `line-length = 120`, lint rules `E, F, I`; mypy `strict = true`.
 
 `CLAUDE.md` is committed — keep it in step with the code when a change makes it stale.
