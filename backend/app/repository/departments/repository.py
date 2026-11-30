@@ -103,7 +103,6 @@ class DepartmentRepository(BaseRepository[DepartmentResponse]):
             .maybe_single()
             .execute()
         )
-        log.debug("fetched_department_with_workers_raw_response", response=response.data if response else None)
 
         # Flatten the nested worker_departments structure, attaching each member's standing
         # department role (from the junction's department_role_id) and the subteam they sit in
@@ -361,7 +360,6 @@ class DepartmentRepository(BaseRepository[DepartmentResponse]):
             .eq("worker_id", str(worker_id))
             .execute()
         )
-        log.info("raw_assistant_hod_departments_fetched", response=response)
         rows = (
             [row["departments"] for row in response.data if isinstance(row, dict) and "departments" in row]
             if response.data

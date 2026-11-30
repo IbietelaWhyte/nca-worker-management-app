@@ -35,14 +35,14 @@ SELECT_ASSIGNMENTS_WITH_SCHEDULE_INNER = "*, schedules!inner(*)"
 # from the plain inner variant above, which the monthly planner's bulk history preload uses and
 # where the extra join buys nothing.
 SELECT_ASSIGNMENTS_WITH_SCHEDULE_AND_DEPARTMENT_INNER = "*, schedules!inner(*, departments(*))"
-# The edit paths (swap, add, remove) need the assignment, the schedule it sits on and the worker
-# who holds it in one read, *before* the row is changed or deleted: the schedule supplies the
-# department to authorize against and the date the SMS quotes, and the worker is who to text.
-# Afterwards there is nothing left to read the removed worker from.
 # Subteam names for the notification sweeps, whose RPCs return row_to_json and so cannot embed.
 # The rota's subteam is the fallback for an older subteam-scoped row whose assignment was never
 # stamped. Each table has a single FK to subteams, so no !column hint is needed here.
 SELECT_ASSIGNMENT_SUBTEAM_NAMES = "id, subteams(name), schedules(subteams(name))"
+# The edit paths (swap, add, remove) need the assignment, the schedule it sits on and the worker
+# who holds it in one read, *before* the row is changed or deleted: the schedule supplies the
+# department to authorize against and the date the SMS quotes, and the worker is who to text.
+# Afterwards there is nothing left to read the removed worker from.
 SELECT_ASSIGNMENT_WITH_SCHEDULE_AND_WORKER = "*, workers!worker_id(*), schedules(*), subteams(*), department_roles(*)"
 # The absence report reads a department's month: every rota, who was on it, and what attendance
 # recorded. Rooted at schedules because the report counts services as well as people — a month

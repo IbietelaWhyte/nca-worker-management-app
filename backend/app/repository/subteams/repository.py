@@ -147,7 +147,6 @@ class SubteamRepository(BaseRepository[SubteamResponse]):
             .maybe_single()
             .execute()
         )
-        log.debug("fetched_subteam_with_workers_raw_response", response=response.data if response else None)
 
         # Flatten the nested worker_departments structure
         if response and response.data and isinstance(response.data, dict):
