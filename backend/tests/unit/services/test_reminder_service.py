@@ -10,6 +10,7 @@ from app.repository.schedules.repository import ScheduleRepository
 from app.repository.workers.repository import WorkerRepository
 from app.schemas.departments.models import DepartmentResponse
 from app.schemas.schedules.models import AssignmentResponse, DueReminder, ScheduleResponse
+from app.schemas.subteams.models import SubteamResponse
 from app.schemas.workers.models import WorkerResponse
 from app.service.reminders.service import ReminderService
 from app.service.sms.service import SMSService
@@ -92,7 +93,10 @@ def make_due_reminder(**kwargs) -> DueReminder:
 
 @pytest.fixture
 def mock_schedule_repo():
-    return MagicMock(spec=ScheduleRepository)
+    repo = MagicMock(spec=ScheduleRepository)
+    # No subteams unless a test says otherwise; a bare MagicMock would render as a label.
+    repo.get_subteam_names_for_assignments.return_value = {}
+    return repo
 
 
 @pytest.fixture
@@ -420,6 +424,84 @@ class TestSchedulerLifecycle:
     def test_stop_is_a_noop_when_never_started(self, service):
         service.stop()  # must not raise — request-scoped instances never start a scheduler
         assert service.scheduler is None
+
+
+def make_subteam(name: str, department_id) -> SubteamResponse:
+    """A subteam as get_with_assignments embeds it on an assignment."""
+    return SubteamResponse(id=uuid4(), name=name, department_id=department_id, created_at="2026-01-01T08:00:00Z")
+
+
+class TestSubteamInTexts:
+    """Which room or team within the department, so a worker knows where to go."""
+
+    def test_the_notice_names_each_dates_subteam(
+        self, service, mock_schedule_repo, mock_sms_service, mock_department_repo
+    ):
+        department_id, worker_id = uuid4(), uuid4()
+        nursery = make_due_assignment(worker_id=worker_id, department_id=department_id, scheduled_date="2026-08-02")
+        plain = make_due_assignment(worker_id=worker_id, department_id=department_id, scheduled_date="2026-08-09")
+        mock_schedule_repo.get_assignments_due_for_notice.return_value = [nursery, plain]
+        mock_schedule_repo.get_subteam_names_for_assignments.return_value = {nursery.id: "Nursery"}
+        mock_department_repo.get_by_id.side_effect = lambda did: make_department(did, "Children's Church")
+        mock_sms_service.send_assignment_notice.return_value = True
+
+        service.trigger_notices()
+
+        assert mock_sms_service.send_assignment_notice.call_args.kwargs["duties"] == [
+            ("Children's Church (Nursery)", "Sun 02 Aug at 09:00"),
+            ("Children's Church", "Sun 09 Aug at 09:00"),
+        ]
+
+    def test_the_reminder_sweep_looks_names_up_once_with_each_assignment_once(
+        self, service, mock_schedule_repo, mock_sms_service, mock_department_repo
+    ):
+        # One row per lead time, so the same assignment can be due twice in one run.
+        worker_id = uuid4()
+        first = make_due_reminder(worker_id=worker_id, scheduled_date="2026-08-02", days_before=7)
+        again = first.model_copy(update={"days_before": 1})
+        other = make_due_reminder(scheduled_date="2026-08-09")
+        mock_schedule_repo.get_assignments_due_for_reminder.return_value = [first, again, other]
+        mock_schedule_repo.get_subteam_names_for_assignments.return_value = {first.assignment_id: "Toddlers"}
+        mock_department_repo.get_by_id.side_effect = lambda did: make_department(did, "Children's Church")
+        mock_sms_service.send_reminder.return_value = True
+
+        service.trigger_manually()
+
+        mock_schedule_repo.get_subteam_names_for_assignments.assert_called_once()
+        labels = {label for call in mock_sms_service.send_reminder.call_args_list for label, _ in call.kwargs["duties"]}
+        assert labels == {"Children's Church (Toddlers)", "Children's Church"}
+
+    def test_a_failed_name_lookup_still_sends(
+        self, service, mock_schedule_repo, mock_sms_service, mock_department_repo
+    ):
+        # The subteam is context on the message; withholding the text over it would leave somebody untold.
+        mock_schedule_repo.get_assignments_due_for_reminder.return_value = [make_due_reminder()]
+        mock_schedule_repo.get_subteam_names_for_assignments.side_effect = RuntimeError("PostgREST down")
+        mock_department_repo.get_by_id.side_effect = lambda did: make_department(did, "Ushering")
+        mock_sms_service.send_reminder.return_value = True
+
+        assert service.trigger_manually() == 1
+        assert mock_sms_service.send_reminder.call_args.kwargs["duties"] == [("Ushering", "Sun 15 Mar at 09:00")]
+
+    def test_remind_this_rota_uses_the_embedded_subteam(
+        self, service, mock_schedule_repo, mock_sms_service, mock_department_repo
+    ):
+        department_id = uuid4()
+        assignment = make_due_assignment(department_id=department_id)
+        assignment.subteams = make_subteam("Nursery", department_id)
+        schedule = assignment.schedules
+        schedule.schedule_assignments = [assignment]
+        mock_schedule_repo.get_with_assignments.return_value = schedule
+        mock_department_repo.get_by_id.side_effect = lambda did: make_department(did, "Children's Church")
+        mock_sms_service.send_reminder.return_value = True
+
+        service.trigger_for_schedule(uuid4())
+
+        assert mock_sms_service.send_reminder.call_args.kwargs["duties"] == [
+            ("Children's Church (Nursery)", "Sun 15 Mar at 09:00")
+        ]
+        # Already embedded, so no batched lookup on this path.
+        mock_schedule_repo.get_subteam_names_for_assignments.assert_not_called()
 
 
 class TestTriggerForScheduleCooldown:

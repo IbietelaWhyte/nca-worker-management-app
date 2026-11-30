@@ -629,7 +629,7 @@ class ScheduleService:
             raise
 
         warnings = self._clash_warnings(worker, schedule)
-        warnings += self._announce_assignment(assignment.id, worker, schedule)
+        warnings += self._announce_assignment(assignment.id, worker, schedule, subteam_id)
         log.info("assignment_added", assignment_id=str(assignment.id), warnings=len(warnings))
         return ScheduleEditResult(schedule=self._require_schedule(schedule_id), warnings=warnings)
 
@@ -679,7 +679,7 @@ class ScheduleService:
             raise
 
         warnings = self._clash_warnings(incoming, schedule)
-        warnings += self._announce_assignment(assignment_id, incoming, schedule)
+        warnings += self._announce_assignment(assignment_id, incoming, schedule, subteam_id)
         if outgoing:
             warnings += self._announce_cancellation(outgoing, schedule)
         log.info("assignment_worker_replaced", warnings=len(warnings))
@@ -827,7 +827,9 @@ class ScheduleService:
             reasons[worker_id] = "Unavailable or on leave"
         return reasons
 
-    def _announce_assignment(self, assignment_id: UUID, worker: Worker, schedule: ScheduleResponse) -> list[str]:
+    def _announce_assignment(
+        self, assignment_id: UUID, worker: Worker, schedule: ScheduleResponse, subteam_id: UUID | None
+    ) -> list[str]:
         # A draft texts nobody. The notice sweep reaches everyone on it once it is finalized,
         # because the row's notice_sent_at is still NULL (a swap clears it).
         if schedule.is_draft:
@@ -846,10 +848,11 @@ class ScheduleService:
         if worker.sms_blocked_at:
             return [_blocked_warning(name)]
 
+        label = SMSService.duty_label(self._department_name(schedule.department_id), self._subteam_name(subteam_id))
         sent = self.sms_service.send_assignment_notice(
             to=worker.phone,
             worker_name=name,
-            duties=[(self._department_name(schedule.department_id), _describe_when(schedule))],
+            duties=[(label, _describe_when(schedule))],
         )
         if sent is SendResult.BLOCKED:
             # The number is now marked, so the sweep will not retry it either.
@@ -889,6 +892,13 @@ class ScheduleService:
             self.logger.error("assignment_cancellation_failed", worker_id=str(worker.id))
             return [f"Could not text {name}. Let them know another way."]
         return []
+
+    def _subteam_name(self, subteam_id: UUID | None) -> str | None:
+        """The name of the subteam a duty is served in, for the notice text; None if it has none."""
+        if subteam_id is None:
+            return None
+        subteam = self.subteam_repo.get_by_id(subteam_id)
+        return subteam.name if subteam else None
 
     def _department_name(self, department_id: UUID) -> str:
         """The department's name for a message, or "" if it cannot be resolved.

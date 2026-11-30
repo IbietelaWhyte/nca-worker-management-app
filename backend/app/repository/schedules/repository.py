@@ -705,6 +705,39 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
         log.info("attendance_marked_absent", marked=marked)
         return marked
 
+    def get_subteam_names_for_assignments(self, assignment_ids: list[UUID]) -> dict[UUID, str]:
+        """Resolve the subteam each assignment is served in, for the notification texts.
+
+        One read for a whole sweep. The notice and reminder RPCs return `row_to_json(s)` and so
+        cannot carry the embed; fetching it here avoids changing their return types.
+
+        Args:
+            assignment_ids: The assignments about to be texted about. Repeats are harmless.
+
+        Returns:
+            dict[UUID, str]: Assignment id to subteam name. The assignment's own subteam wins over
+                the rota's; an assignment with neither is left out.
+        """
+        if not assignment_ids:
+            return {}
+        log = self.logger.bind(method="get_subteam_names_for_assignments", count=len(assignment_ids))
+        response = (
+            self.client.table(q.ASSIGNMENTS_TABLE)
+            .select(q.SELECT_ASSIGNMENT_SUBTEAM_NAMES)
+            .in_(q.AssignmentColumns.ID, sorted({str(i) for i in assignment_ids}))
+            .execute()
+        )
+        data = response.data if isinstance(response.data, list) else []
+        names: dict[UUID, str] = {}
+        for row in data:
+            if not isinstance(row, dict):
+                continue
+            name = _embedded_name(row.get("subteams")) or _embedded_name(_embedded(row.get("schedules"), "subteams"))
+            if name:
+                names[UUID(str(row["id"]))] = name
+        log.debug("fetched_assignment_subteam_names", named=len(names))
+        return names
+
     def clear_absences(self, assignment_ids: list[UUID]) -> int:
         """Erase the absences on a batch of duties, leaving check-ins alone.
 
@@ -1010,3 +1043,14 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
         written = len(response.data or [])
         log.info("reminders_marked_sent", written=written)
         return written
+
+
+def _embedded(value: Any, key: str) -> Any:
+    """Read `key` from a PostgREST embed, which is a dict or null."""
+    return value.get(key) if isinstance(value, dict) else None
+
+
+def _embedded_name(value: Any) -> str | None:
+    """The `name` of a PostgREST embed, or None if the embed is null or nameless."""
+    name = _embedded(value, "name")
+    return name if isinstance(name, str) and name else None
