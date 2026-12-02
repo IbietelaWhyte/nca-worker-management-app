@@ -34,6 +34,10 @@ Two things shape the design:
   A role nobody free holds leaves its slot empty and the group UNDERSTAFFED, rather than
   handing the slot to somebody who cannot do the job and calling the date planned.
 
+  On an ordinary date the month count is consulted before the run. Runs are per kind, so
+  a special leaves the ordinary runs as they were, and a run in front let whoever served
+  the special one week straight back on the next.
+
   It counts *consecutive* turns rather than just flagging the last one, because flagging
   cannot tell somebody on their second service running from somebody on their fifth. Where
   a group is small enough that somebody must repeat — four slots filled from seven people
@@ -419,9 +423,10 @@ def _fairness_key(
     kind: str,
     tallies: _Tallies,
 ) -> tuple[int, int, int, date, date, str]:
-    """Shortest run first, then least-served, then longest-waiting — within this kind of date.
+    """Least-served and shortest run first, then longest-waiting — within this kind of date.
 
-    Six terms, each earning its place:
+    Six terms, each earning its place. The first two swap places by kind: a special date
+    sorts on the run first and an ordinary date on the month count first.
 
     1. **How many of this kind they have served in a row.** Spacing, and the only term that
        is about *when* rather than *how many*. A balanced rota is not automatically a humane
@@ -432,8 +437,16 @@ def _fairness_key(
        gets to attend the next as a worshipper. It is a sort and not a filter, so where
        fewer people are fresh than the group needs the rest come straight back up and the
        date is still staffed.
+
+       It leads only on a special date, where the load is an all-time count that somebody
+       new could otherwise spend months catching up on in one unbroken run. On an ordinary
+       date it sits second, behind the month count, which restarts every month and so
+       cannot build such a run — and which must not be outranked, see below.
     2. **The load for this kind.** On an ordinary date that is the month count, which is
-       what guarantees nobody serves twice in a month before everybody has served once. On
+       what guarantees nobody serves twice in a month before everybody has served once.
+       It only guarantees that from the front of the key: a special pick counts towards it
+       but does not touch the ordinary run, so behind the streak it let whoever served the
+       special on the 6th back on the 13th ahead of people with no turn that month. On
        a special date it is the all-time count for *that named service*, so Thanksgiving
        balances against Thanksgiving. A single tally across all specials cannot do this: it
        reads six Thanksgivings and no Christmas as level with the reverse, and settles for
@@ -450,12 +463,18 @@ def _fairness_key(
 
     `date.min` stands in for "never", which puts a worker new to the rota at the front.
     """
-    load = (
-        tallies.month_count.get(worker.id, 0) if kind == ORDINARY else tallies.special_count.get((worker.id, kind), 0)
-    )
+    streak = tallies.streak.get((worker.id, kind), 0)
+    if kind == ORDINARY:
+        # The month count leads on an ordinary date. A run is counted per kind, so a special
+        # in between neither extends nor ends an ordinary run: with the streak in front,
+        # whoever served the special last week (ordinary streak 0, one turn this month)
+        # outranked everybody who served the previous ordinary Sunday (streak 1, no turn
+        # this month), and went straight back on.
+        lead = (tallies.month_count.get(worker.id, 0), streak)
+    else:
+        lead = (streak, tallies.special_count.get((worker.id, kind), 0))
     return (
-        tallies.streak.get((worker.id, kind), 0),
-        load,
+        *lead,
         tallies.total_count.get(worker.id, 0),
         tallies.last_served.get((worker.id, kind), date.min),
         tallies.last_assigned.get(worker.id, date.min),
