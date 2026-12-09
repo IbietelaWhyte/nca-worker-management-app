@@ -29,6 +29,9 @@ export default [
       ...react.configs.recommended.rules,
       ...react.configs['jsx-runtime'].rules,
       ...reactHooks.configs.recommended.rules,
+      // v7's React Compiler rule. Every use* hook resets loading/error at the top of its fetch
+      // effect on purpose; the app does not use the compiler, so the rule only flags that pattern.
+      'react-hooks/set-state-in-effect': 'off',
       'react/jsx-no-target-blank': 'off',
       'react-refresh/only-export-components': 'off',
       'react/prop-types': 'off',
