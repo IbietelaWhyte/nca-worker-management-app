@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from uuid import uuid4
 
 from app.schemas.schedules.models import DatePlanStatus
-from app.service.schedules.planner import GroupContext, PlanContext, RoleQuota, plan_month
+from app.service.schedules.planner import ORDINARY, GroupContext, PlanContext, RoleQuota, plan_month
 from tests.unit.services.conftest import make_worker
 
 # Four consecutive Sundays in March 2026.
@@ -671,6 +671,89 @@ class TestSpacing:
         served = [selected(plan)[0] for plan in plan_month(SUNDAYS, ctx)]
 
         assert all(a != b for a, b in zip(served, served[1:]))
+
+    def test_a_special_turn_is_not_followed_by_the_next_ordinary_sunday(self):
+        # Six people, two a Sunday, and three of them served the last ordinary Sunday of
+        # November. The special on the 6th leaves the ordinary runs alone, so with the run
+        # ahead of the month count the 6th's pair (run 0, one turn) outranked those three
+        # (run 1, no turn) and one of them was back on the 13th.
+        workers = make_workers(6)
+        recent = workers[3:]
+        last_november = date(2026, 11, 29)
+        december = [date(2026, 12, day) for day in (6, 13, 20, 27)]
+        ctx = one_group(
+            workers,
+            2,
+            special_dates=thanksgiving(december[0]),
+            streak={(w.id, ORDINARY): 1 for w in recent},
+            last_served={(w.id, ORDINARY): last_november for w in recent},
+            last_assigned={w.id: last_november for w in recent},
+        )
+
+        rosters = [set(selected(plan)) for plan in plan_month(december, ctx)]
+
+        assert not rosters[0] & rosters[1]
+        # Everybody has served once before anybody serves twice.
+        assert len(rosters[0] | rosters[1] | rosters[2]) == 6
+        # Eight slots from six people forces two repeats: they go to the pair who have
+        # waited longest, at the far end of the month.
+        assert rosters[3] == rosters[0]
+
+    def test_the_last_ordinary_sunday_is_not_followed_by_a_special(self):
+        # The mirror of the case above, across the month boundary. Four people, two a
+        # Sunday; two served the last Sunday of November. Runs are per kind, so to the
+        # Thanksgiving run all four are level, and the two who served a week ago are also
+        # the two who have had fewer Thanksgivings.
+        rested_a, rested_b, recent_a, recent_b = make_workers(4)
+        recent = [recent_a, recent_b]
+        last_november = date(2026, 11, 29)
+        first_december = date(2026, 12, 6)
+        ctx = one_group(
+            [rested_a, rested_b, recent_a, recent_b],
+            2,
+            special_dates=thanksgiving(first_december),
+            streak={(w.id, ORDINARY): 1 for w in recent},
+            last_served={(w.id, ORDINARY): last_november for w in recent},
+            last_assigned={
+                rested_a.id: date(2026, 11, 22),
+                rested_b.id: date(2026, 11, 22),
+                **{w.id: last_november for w in recent},
+            },
+            special_count={(rested_a.id, THANKSGIVING): 1, (rested_b.id, THANKSGIVING): 1},
+        )
+
+        plan = plan_month([first_december], ctx)[0]
+
+        assert set(selected(plan)) == {rested_a.id, rested_b.id}
+
+    def test_a_special_is_not_followed_by_an_ordinary_sunday_in_a_new_month(self):
+        # A special on the last Sunday of a month, then an ordinary one. The month count has
+        # restarted and the ordinary runs never saw the special, so only the previous-service
+        # term separates the two pairs.
+        rested_a, rested_b, recent_a, recent_b = make_workers(4)
+        special_date = date(2026, 11, 29)
+        ctx = one_group(
+            [rested_a, rested_b, recent_a, recent_b],
+            2,
+            last_served={(w.id, THANKSGIVING): special_date for w in (recent_a, recent_b)},
+            last_assigned={w.id: special_date for w in (recent_a, recent_b)},
+            # The pair who served the special have otherwise done less.
+            total_count={rested_a.id: 5, rested_b.id: 5, recent_a.id: 1, recent_b.id: 1},
+        )
+
+        plan = plan_month([date(2026, 12, 6)], ctx)[0]
+
+        assert set(selected(plan)) == {rested_a.id, rested_b.id}
+
+    def test_everybody_having_served_last_time_still_staffs_the_date(self):
+        # A sort, not a filter: two people, two slots, both served last week.
+        workers = make_workers(2)
+        ctx = one_group(workers, 2, last_assigned={w.id: date(2026, 2, 22) for w in workers})
+
+        plan = plan_month([SUNDAYS[0]], ctx)[0]
+
+        assert plan.status == DatePlanStatus.PLANNED
+        assert len(selected(plan)) == 2
 
     def test_the_month_boundary_does_not_reset_the_balance(self):
         # month_count restarts at each month, so a month whose slots do not divide evenly

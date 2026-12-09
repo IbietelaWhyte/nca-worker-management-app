@@ -133,6 +133,10 @@ export default function DepartmentDetailPage() {
     // Every word must match one of the fields, so "john usher" finds John on the ushers. Client-side
     // because the department already arrives with every member; a team is tens of people, not
     // thousands.
+    // A subteam member as the department knows them, which is the record that carries their
+    // role. Read off the department's own member list, the one the Members tab edits, so the
+    // two cannot disagree.
+    const memberById = new Map((department?.workers ?? []).map(worker => [worker.id, worker]))
     const [memberSearch, setMemberSearch] = useState('')
     const searchWords = memberSearch.toLowerCase().split(/\s+/).filter(Boolean)
     const visibleMembers = (department?.workers ?? []).filter(worker => {
@@ -372,7 +376,31 @@ export default function DepartmentDetailPage() {
         }
     }
 
-    if (deptLoading) {
+    // The role picker for a subteam's member rows. `member` is the department's record of the
+    // worker, since that is what carries the current role.
+    const renderSubteamMemberRoleSelect = (member, triggerClassName) => (
+        <Select
+            value={member.department_role?.id ?? NO_ROLE}
+            onValueChange={value => handleMemberRoleChange(member, value)}
+            disabled={memberRoleLoading === member.id || roles.length === 0}
+        >
+            <SelectTrigger size="sm" className={triggerClassName}>
+                <SelectValue placeholder={roles.length === 0 ? 'No roles defined' : 'No role'} />
+            </SelectTrigger>
+            <SelectContent>
+                <SelectItem value={NO_ROLE}>No role</SelectItem>
+                {roles.map(r => (
+                    <SelectItem key={r.id} value={r.id}>
+                        {r.name}
+                    </SelectItem>
+                ))}
+            </SelectContent>
+        </Select>
+    )
+
+    // Only the first load of a department replaces the page. A refetch after a change must
+    // not: swapping the page out unmounts the tabs, which then come back on Members.
+    if (deptLoading && department?.id !== id) {
         return (
             <div className="flex items-center justify-center h-64">
                 <p className="text-muted-foreground">Loading department...</p>
@@ -1045,6 +1073,9 @@ export default function DepartmentDetailPage() {
                                                                                                 <TableHead>
                                                                                                     Email
                                                                                                 </TableHead>
+                                                                                                <TableHead>
+                                                                                                    Role
+                                                                                                </TableHead>
                                                                                                 {(isAdmin ||
                                                                                                     isDepartmentHead) && (
                                                                                                     <TableHead className="text-right">
@@ -1080,6 +1111,39 @@ export default function DepartmentDetailPage() {
                                                                                                                 {
                                                                                                                     worker.email
                                                                                                                 }
+                                                                                                            </TableCell>
+                                                                                                            <TableCell>
+                                                                                                                {canManage &&
+                                                                                                                memberById.get(
+                                                                                                                    worker.id
+                                                                                                                ) ? (
+                                                                                                                    renderSubteamMemberRoleSelect(
+                                                                                                                        memberById.get(
+                                                                                                                            worker.id
+                                                                                                                        ),
+                                                                                                                        'w-full sm:w-40'
+                                                                                                                    )
+                                                                                                                ) : memberById.get(
+                                                                                                                      worker.id
+                                                                                                                  )
+                                                                                                                      ?.department_role ? (
+                                                                                                                    <Badge
+                                                                                                                        variant="secondary"
+                                                                                                                        className="text-xs"
+                                                                                                                    >
+                                                                                                                        {
+                                                                                                                            memberById.get(
+                                                                                                                                worker.id
+                                                                                                                            )
+                                                                                                                                .department_role
+                                                                                                                                .name
+                                                                                                                        }
+                                                                                                                    </Badge>
+                                                                                                                ) : (
+                                                                                                                    <span className="text-muted-foreground">
+                                                                                                                        —
+                                                                                                                    </span>
+                                                                                                                )}
                                                                                                             </TableCell>
                                                                                                             {(isAdmin ||
                                                                                                                 isDepartmentHead) && (
@@ -1201,12 +1265,28 @@ export default function DepartmentDetailPage() {
                                                             {members.map(({ worker }) => (
                                                                 <li
                                                                     key={worker.id}
-                                                                    className="flex items-center justify-between gap-2 py-2"
+                                                                    className="flex flex-wrap items-center justify-between gap-2 py-2"
                                                                 >
-                                                                    <span className="min-w-0 truncate text-sm">
+                                                                    <span className="min-w-0 flex-1 truncate text-sm">
                                                                         {worker.first_name}{' '}
                                                                         {worker.last_name}
                                                                     </span>
+                                                                    {!canManage &&
+                                                                        memberById.get(worker.id)
+                                                                            ?.department_role && (
+                                                                            <Badge
+                                                                                variant="secondary"
+                                                                                className="ml-auto shrink-0 text-xs"
+                                                                            >
+                                                                                {
+                                                                                    memberById.get(
+                                                                                        worker.id
+                                                                                    )
+                                                                                        .department_role
+                                                                                        .name
+                                                                                }
+                                                                            </Badge>
+                                                                        )}
                                                                     {canManage && (
                                                                         <Button
                                                                             variant="outline"
@@ -1226,6 +1306,19 @@ export default function DepartmentDetailPage() {
                                                                             <UserMinus size={14} />
                                                                         </Button>
                                                                     )}
+                                                                    {canManage &&
+                                                                        memberById.get(
+                                                                            worker.id
+                                                                        ) && (
+                                                                            <div className="w-full">
+                                                                                {renderSubteamMemberRoleSelect(
+                                                                                    memberById.get(
+                                                                                        worker.id
+                                                                                    ),
+                                                                                    'w-full'
+                                                                                )}
+                                                                            </div>
+                                                                        )}
                                                                 </li>
                                                             ))}
                                                         </ul>

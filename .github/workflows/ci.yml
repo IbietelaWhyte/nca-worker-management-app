@@ -62,6 +62,25 @@ jobs:
           flags: backend
           fail_ci_if_error: false
 
+  backend-image:
+    name: Backend Image
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Build image
+        run: docker build -t nca-backend ./backend
+
+      # Nothing else can see the runtime's OpenSSL. Below 3.5 there is no post-quantum key exchange
+      # (X25519MLKEM768) on the backend's outbound TLS, and nothing errors to say so.
+      - name: Check OpenSSL supports post-quantum key exchange
+        run: >-
+          docker run --rm nca-backend python -c
+          "import ssl, sys; print(sys.version); print(ssl.OPENSSL_VERSION);
+          assert ssl.OPENSSL_VERSION_INFO >= (3, 5), 'OpenSSL below 3.5: no X25519MLKEM768'"
+
   frontend:
     name: Frontend Tests
     runs-on: ubuntu-latest

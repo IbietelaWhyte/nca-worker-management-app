@@ -1,0 +1,10 @@
+# Keep the build context to what the image needs. Credentials come from Railway's variables,
+# never from a file baked into the image: .env.production exists on maintainers' machines.
+.env
+.env.*
+.venv
+.mypy_cache
+.pytest_cache
+.ruff_cache
+**/__pycache__
+tests

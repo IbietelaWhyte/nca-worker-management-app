@@ -29,6 +29,14 @@ Two things shape the design:
   reorders the queue without ever refusing to staff a date: where there are more slots than
   fresh people, the shortest runs come back up. Eligibility is untouched.
 
+  Runs are per kind, so on their own they cannot see somebody serving an ordinary Sunday
+  and the special a week later. Whoever served the group's previous service, of any kind,
+  is therefore sorted behind everybody who did not, ahead of the per-kind run.
+
+  On an ordinary date the month count is consulted before the run. Runs are per kind, so
+  a special leaves the ordinary runs as they were, and a run in front let whoever served
+  the special one week straight back on the next.
+
   It counts *consecutive* turns rather than just flagging the last one, because flagging
   cannot tell somebody on their second service running from somebody on their fifth. Where
   a group is small enough that somebody must repeat — four slots filled from seven people
@@ -258,7 +266,8 @@ def _plan_group(
             message=_no_workers_message(group.workers, unavailable, booked),
         )
 
-    free.sort(key=lambda w: _fairness_key(w, kind, tallies))
+    previous = _previous_service(group, scheduled_date, tallies)
+    free.sort(key=lambda w: _fairness_key(w, kind, tallies, previous))
 
     selected, role_shortfalls = _pick(free, group, worker_roles or {})
     chosen_ids = {w.id for w in selected}
@@ -414,14 +423,36 @@ def _aggregate(scheduled_date: date, groups: list[GroupPlanResult], is_special: 
     )
 
 
+def _previous_service(group: GroupContext, scheduled_date: date, tallies: _Tallies) -> date | None:
+    """The last date before this one that anybody in the group served, of any kind.
+
+    Read off `last_assigned` rather than tracked separately: within a plan every date's picks
+    are written there before the next date is sorted, and before the plan it holds the
+    history. None for a group with no history, where nobody can have served "last time".
+    """
+    served = (tallies.last_assigned.get(w.id) for w in group.workers)
+    return max((d for d in served if d is not None and d < scheduled_date), default=None)
+
+
 def _fairness_key(
     worker: Worker,
     kind: str,
     tallies: _Tallies,
-) -> tuple[int, int, int, date, date, str]:
-    """Shortest run first, then least-served, then longest-waiting — within this kind of date.
+    previous: date | None = None,
+) -> tuple[int, int, int, int, date, date, str]:
+    """Least-served and shortest run first, then longest-waiting — within this kind of date.
 
-    Six terms, each earning its place:
+    Seven terms, each earning its place. The first three change order by kind: a special
+    date sorts `(served last, run, load)` and an ordinary date `(load, served last, run)`.
+
+    0. **Whether they served the group's previous service, whatever its kind.** The run
+       below is counted per kind, so it cannot see the commonest back-to-back of all: the
+       last ordinary Sunday of one month followed by the special on the first Sunday of the
+       next, or a special followed by an ordinary Sunday in a new month. Those are two
+       Sundays running to the person serving them and two unrelated streams to the run. A
+       flag rather than a count, because the per-kind run already ranks longer runs. Like
+       the run it is a sort and not a filter: where everybody free served last time, the
+       date is still staffed.
 
     1. **How many of this kind they have served in a row.** Spacing, and the only term that
        is about *when* rather than *how many*. A balanced rota is not automatically a humane
@@ -432,8 +463,16 @@ def _fairness_key(
        gets to attend the next as a worshipper. It is a sort and not a filter, so where
        fewer people are fresh than the group needs the rest come straight back up and the
        date is still staffed.
+
+       It leads only on a special date, where the load is an all-time count that somebody
+       new could otherwise spend months catching up on in one unbroken run. On an ordinary
+       date it sits second, behind the month count, which restarts every month and so
+       cannot build such a run — and which must not be outranked, see below.
     2. **The load for this kind.** On an ordinary date that is the month count, which is
-       what guarantees nobody serves twice in a month before everybody has served once. On
+       what guarantees nobody serves twice in a month before everybody has served once.
+       It only guarantees that from the front of the key: a special pick counts towards it
+       but does not touch the ordinary run, so behind the streak it let whoever served the
+       special on the 6th back on the 13th ahead of people with no turn that month. On
        a special date it is the all-time count for *that named service*, so Thanksgiving
        balances against Thanksgiving. A single tally across all specials cannot do this: it
        reads six Thanksgivings and no Christmas as level with the reverse, and settles for
@@ -450,12 +489,19 @@ def _fairness_key(
 
     `date.min` stands in for "never", which puts a worker new to the rota at the front.
     """
-    load = (
-        tallies.month_count.get(worker.id, 0) if kind == ORDINARY else tallies.special_count.get((worker.id, kind), 0)
-    )
+    streak = tallies.streak.get((worker.id, kind), 0)
+    served_last = int(previous is not None and tallies.last_assigned.get(worker.id) == previous)
+    if kind == ORDINARY:
+        # The month count leads on an ordinary date. A run is counted per kind, so a special
+        # in between neither extends nor ends an ordinary run: with the streak in front,
+        # whoever served the special last week (ordinary streak 0, one turn this month)
+        # outranked everybody who served the previous ordinary Sunday (streak 1, no turn
+        # this month), and went straight back on.
+        lead = (tallies.month_count.get(worker.id, 0), served_last, streak)
+    else:
+        lead = (served_last, streak, tallies.special_count.get((worker.id, kind), 0))
     return (
-        tallies.streak.get((worker.id, kind), 0),
-        load,
+        *lead,
         tallies.total_count.get(worker.id, 0),
         tallies.last_served.get((worker.id, kind), date.min),
         tallies.last_assigned.get(worker.id, date.min),
