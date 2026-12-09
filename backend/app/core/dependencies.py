@@ -293,7 +293,6 @@ def get_confirmation_token_service(
 def get_reminder_service(
     schedule_repo: ScheduleRepository = Depends(get_schedule_repository),
     sms_service: SMSService = Depends(get_sms_service),
-    worker_repo: WorkerRepository = Depends(get_worker_repository),
     department_repo: DepartmentRepository = Depends(get_department_repository),
 ) -> ReminderService:
     """FastAPI dependency that provides a ReminderService instance.
@@ -301,7 +300,6 @@ def get_reminder_service(
     Args:
         schedule_repo: ScheduleRepository dependency.
         sms_service: SMSService dependency.
-        worker_repo: WorkerRepository dependency.
         department_repo: DepartmentRepository dependency.
 
     Returns:
@@ -310,7 +308,6 @@ def get_reminder_service(
     return ReminderService(
         schedule_repo=schedule_repo,
         sms_service=sms_service,
-        worker_repo=worker_repo,
         department_repo=department_repo,
     )
 

@@ -4,7 +4,6 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, status
 
 from app.core.dependencies import (
-    AdminUser,
     CurrentUser,
     get_availability_service,
     get_confirmation_token_service,
@@ -14,11 +13,10 @@ from app.schemas.availabilities.models import (
     AvailabilityConfig,
     AvailabilityCreate,
     AvailabilityResponse,
-    AvailabilityUpdate,
     PublicAvailabilityResponse,
     PublicAvailabilityUpdate,
 )
-from app.schemas.models import DayOfWeek, TokenPayload
+from app.schemas.models import TokenPayload
 from app.service.availabilities.service import AvailabilityService
 from app.service.confirmation_tokens.service import ConfirmationTokenService
 from app.service.workers.service import WorkerService
@@ -96,28 +94,6 @@ def get_worker_availability(
     return service.get_worker_availability(worker_id)
 
 
-@router.get("/workers/{worker_id}/day/{day_of_week}", response_model=AvailabilityResponse | None)
-def get_availability_by_day(
-    worker_id: UUID,
-    day_of_week: DayOfWeek,
-    token: TokenPayload = CurrentUser,
-    service: AvailabilityService = Depends(get_availability_service),
-    worker_service: WorkerService = Depends(get_worker_service),
-) -> AvailabilityResponse | None:
-    worker_service.authorize_manage_availability(token, worker_id)
-    return service.get_availability_by_day(worker_id, day_of_week)
-
-
-@router.get("/day/{day_of_week}", response_model=list[AvailabilityResponse])
-def get_available_workers_on_day(
-    day_of_week: DayOfWeek,
-    # Church-wide and embeds every worker's contact details; nothing in the app reads it.
-    _: TokenPayload = AdminUser,
-    service: AvailabilityService = Depends(get_availability_service),
-) -> list[AvailabilityResponse]:
-    return service.get_available_workers_on_day(day_of_week)
-
-
 @router.post("", response_model=AvailabilityResponse, status_code=status.HTTP_201_CREATED)
 def set_availability(
     data: AvailabilityCreate,
@@ -133,19 +109,6 @@ def set_availability(
     return service.set_availability(data)
 
 
-@router.patch("/{availability_id}", response_model=AvailabilityResponse)
-def update_availability(
-    availability_id: UUID,
-    data: AvailabilityUpdate,
-    token: TokenPayload = CurrentUser,
-    service: AvailabilityService = Depends(get_availability_service),
-    worker_service: WorkerService = Depends(get_worker_service),
-) -> AvailabilityResponse:
-    # The URL names a record, not a worker, so the owner has to be resolved before checking.
-    worker_service.authorize_manage_availability(token, service.get_owner_id(availability_id))
-    return service.update_availability(availability_id, data)
-
-
 @router.delete("/{availability_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_availability(
     availability_id: UUID,
@@ -155,18 +118,6 @@ def delete_availability(
 ) -> None:
     worker_service.authorize_manage_availability(token, service.get_owner_id(availability_id))
     service.delete_availability(availability_id)
-
-
-@router.post("/workers/{worker_id}/bulk", response_model=list[AvailabilityResponse])
-def bulk_set_availability(
-    worker_id: UUID,
-    records: list[AvailabilityCreate],
-    token: TokenPayload = CurrentUser,
-    service: AvailabilityService = Depends(get_availability_service),
-    worker_service: WorkerService = Depends(get_worker_service),
-) -> list[AvailabilityResponse]:
-    worker_service.authorize_manage_availability(token, worker_id)
-    return service.bulk_set_availability(worker_id, records)
 
 
 @router.delete("/workers/{worker_id}", status_code=status.HTTP_204_NO_CONTENT)

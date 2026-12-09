@@ -4,7 +4,7 @@ from uuid import uuid4
 import pytest
 
 from app.core.exceptions import BadRequestError, NotFoundError
-from app.schemas.availabilities.models import AvailabilityCreate, AvailabilityUpdate
+from app.schemas.availabilities.models import AvailabilityCreate
 from app.schemas.models import AvailabilityType, DayOfWeek
 from app.service.availabilities.service import AvailabilityService
 from tests.unit.services.conftest import make_availability, make_worker
@@ -85,50 +85,6 @@ class TestSetAvailability:
         result = service.set_availability(data)
         assert result.is_available is False
         mock_availability_repo.upsert_specific_date_availability.assert_called_once()
-
-
-class TestUpdateAvailability:
-    def test_updates_successfully(self, service, mock_availability_repo):
-        record = make_availability()
-        updated = make_availability(is_available=False)
-        mock_availability_repo.get_by_id.return_value = record
-        mock_availability_repo.update.return_value = updated
-
-        result = service.update_availability(record.id, AvailabilityUpdate(is_available=False))
-        assert result.is_available is False
-
-    def test_raises_when_not_found(self, service, mock_availability_repo):
-        mock_availability_repo.get_by_id.return_value = None
-        with pytest.raises(NotFoundError, match="not found"):
-            service.update_availability(uuid4(), AvailabilityUpdate(is_available=False))
-
-
-class TestBulkSetAvailability:
-    def test_sets_multiple_days(self, service, mock_availability_repo):
-        worker_id = uuid4()
-        records = [
-            make_availability(worker_id=worker_id, day_of_week=DayOfWeek.SUNDAY),
-            make_availability(worker_id=worker_id, day_of_week=DayOfWeek.WEDNESDAY),
-        ]
-        mock_availability_repo.upsert_availability.side_effect = records
-
-        data = [
-            AvailabilityCreate(
-                worker_id=worker_id,
-                availability_type=AvailabilityType.RECURRING,
-                day_of_week=DayOfWeek.SUNDAY,
-                is_available=True,
-            ),
-            AvailabilityCreate(
-                worker_id=worker_id,
-                availability_type=AvailabilityType.RECURRING,
-                day_of_week=DayOfWeek.WEDNESDAY,
-                is_available=True,
-            ),
-        ]
-        result = service.bulk_set_availability(worker_id, data)
-        assert len(result) == 2
-        assert mock_availability_repo.upsert_availability.call_count == 2
 
 
 class TestClearWorkerAvailability:

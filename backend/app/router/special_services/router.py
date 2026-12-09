@@ -35,8 +35,9 @@ def list_special_dates(
 ) -> list[SpecialDate]:
     """Resolve the configured rules and one-off dates into real dates in a window.
 
-    Readable by anyone signed in: the month preview badges these, and that is where a head
-    decides which dates to keep.
+    Readable by anyone signed in. Nothing in the SPA calls it yet: the month preview gets
+    `is_special` on each `DatePlan`, and saved rotas carry `special_service_name`. It is kept for
+    a planned view of upcoming special services.
     """
     if to_date < from_date:
         raise BadRequestError("'to' must not be before 'from'")

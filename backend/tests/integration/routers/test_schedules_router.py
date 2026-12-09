@@ -13,6 +13,7 @@ from app.schemas.schedules.models import (
     MonthActionResult,
     MonthlySchedulePreview,
     MonthlyScheduleResult,
+    MonthRef,
     ScheduleEditResult,
     ScheduleStatus,
     SkippedDate,
@@ -256,6 +257,28 @@ class TestReminderTime:
         )
         assert response.status_code == 422
         assert "between 07:00 and 21:00" in response.text
+
+
+class TestSingleDateTimes:
+    def test_an_end_before_the_start_is_a_422_not_a_database_error(self, mock_schedule_service):
+        # The single-date request now shares the monthly base and its time check; before, this
+        # reached Postgres' chk_times and came back as a 500.
+        client = make_client(role=UserRole.HOD, schedule_service=mock_schedule_service)
+        response = client.post(
+            "/api/v1/schedules/generate",
+            json={
+                "department_id": str(uuid4()),
+                "scope": "department_only",
+                "title": "Sunday Service",
+                "scheduled_date": "2026-03-15",
+                "start_time": "11:00:00",
+                "end_time": "09:00:00",
+                "reminder_days_before": [1],
+            },
+        )
+        assert response.status_code == 422
+        assert "end_time must be after start_time" in response.text
+        mock_schedule_service.generate_schedule.assert_not_called()
 
 
 class TestReminderOptions:
@@ -543,7 +566,6 @@ class TestListAssignableWorkers:
     def test_returns_candidates_with_their_subteam(self, mock_schedule_service, mock_worker_service):
         subteam = make_subteam(name="Seekers")
         worker = make_worker(first_name="Ada", last_name="Lovelace")
-        mock_schedule_service.get_schedule.return_value = make_schedule()
         mock_schedule_service.get_assignable_workers.return_value = [AssignableWorker(worker=worker, subteam=subteam)]
         client = make_client(
             role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
@@ -556,7 +578,6 @@ class TestListAssignableWorkers:
         assert body[0]["subteam"]["name"] == "Seekers"
 
     def test_a_department_only_candidate_has_no_subteam(self, mock_schedule_service, mock_worker_service):
-        mock_schedule_service.get_schedule.return_value = make_schedule()
         mock_schedule_service.get_assignable_workers.return_value = [
             AssignableWorker(worker=make_worker(), subteam=None)
         ]
@@ -579,7 +600,6 @@ class TestListAssignableWorkers:
         mock_schedule_service.get_assignable_workers.assert_not_called()
 
     def test_returns_403_when_the_head_does_not_manage_the_department(self, mock_schedule_service, mock_worker_service):
-        mock_schedule_service.get_schedule.return_value = make_schedule()
         mock_worker_service.authorize_create_assignment.side_effect = PermissionDeniedError("not yours")
         client = make_client(
             role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
@@ -590,10 +610,41 @@ class TestListAssignableWorkers:
         mock_schedule_service.get_assignable_workers.assert_not_called()
 
 
+class TestAuthorizesAgainstTheOwningDepartment:
+    """The routes resolve the department cheaply (no embedded workers) and authorize against it."""
+
+    def test_a_schedule_route_uses_the_schedules_department(self, mock_schedule_service, mock_worker_service):
+        department_id, schedule_id = uuid4(), uuid4()
+        mock_schedule_service.department_for_schedule.return_value = department_id
+        mock_schedule_service.get_assignable_workers.return_value = []
+        client = make_client(
+            role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
+        )
+
+        client.get(f"/api/v1/schedules/{schedule_id}/assignable-workers")
+
+        mock_schedule_service.department_for_schedule.assert_called_once_with(schedule_id)
+        assert mock_worker_service.authorize_create_assignment.call_args.args[1] == department_id
+        mock_schedule_service.get_schedule.assert_not_called()
+
+    def test_an_assignment_route_uses_its_rotas_department(self, mock_schedule_service, mock_worker_service):
+        department_id, assignment_id = uuid4(), uuid4()
+        mock_schedule_service.department_for_assignment.return_value = department_id
+        mock_schedule_service.remove_assignment.return_value = _edit_result(make_schedule())
+        client = make_client(
+            role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
+        )
+
+        client.delete(f"/api/v1/schedules/assignments/{assignment_id}")
+
+        mock_schedule_service.department_for_assignment.assert_called_once_with(assignment_id)
+        assert mock_worker_service.authorize_create_assignment.call_args.args[1] == department_id
+        mock_schedule_service.get_schedule.assert_not_called()
+
+
 class TestAddAssignment:
     def test_returns_201_with_the_whole_schedule(self, mock_schedule_service, mock_worker_service):
         schedule = make_schedule()
-        mock_schedule_service.get_schedule.return_value = schedule
         mock_schedule_service.add_assignment.return_value = _edit_result(schedule)
         client = make_client(
             role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
@@ -608,7 +659,6 @@ class TestAddAssignment:
     def test_returns_200_with_warnings_when_the_worker_clashes(self, mock_schedule_service, mock_worker_service):
         # Allowed, and the head is told. The clash is reported, never enforced.
         schedule = make_schedule()
-        mock_schedule_service.get_schedule.return_value = schedule
         mock_schedule_service.add_assignment.return_value = _edit_result(
             schedule, ["Ada Lovelace is already on another rota on 2 August."]
         )
@@ -621,7 +671,6 @@ class TestAddAssignment:
         assert "already on another rota" in response.json()["warnings"][0]
 
     def test_returns_409_when_the_rota_is_full(self, mock_schedule_service, mock_worker_service):
-        mock_schedule_service.get_schedule.return_value = make_schedule()
         mock_schedule_service.add_assignment.side_effect = ConflictError("already at its maximum of 4")
         client = make_client(
             role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
@@ -631,7 +680,6 @@ class TestAddAssignment:
         assert response.status_code == 409
 
     def test_returns_400_when_the_worker_is_not_a_member(self, mock_schedule_service, mock_worker_service):
-        mock_schedule_service.get_schedule.return_value = make_schedule()
         mock_schedule_service.add_assignment.side_effect = BadRequestError("is not an active member")
         client = make_client(
             role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
@@ -649,7 +697,6 @@ class TestAddAssignment:
         mock_schedule_service.add_assignment.assert_not_called()
 
     def test_returns_403_when_the_head_does_not_manage_the_department(self, mock_schedule_service, mock_worker_service):
-        mock_schedule_service.get_schedule.return_value = make_schedule()
         mock_worker_service.authorize_create_assignment.side_effect = PermissionDeniedError("not yours")
         client = make_client(
             role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
@@ -663,8 +710,6 @@ class TestAddAssignment:
 class TestReplaceAssignmentWorker:
     def test_returns_200_and_forwards_both_ids(self, mock_schedule_service, mock_worker_service):
         assignment = make_assignment()
-        mock_schedule_service.get_assignment.return_value = assignment
-        mock_schedule_service.get_schedule.return_value = make_schedule()
         mock_schedule_service.replace_assignment_worker.return_value = _edit_result()
         client = make_client(
             role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
@@ -678,7 +723,7 @@ class TestReplaceAssignmentWorker:
         mock_schedule_service.replace_assignment_worker.assert_called_once_with(assignment.id, worker_id)
 
     def test_returns_404_for_an_unknown_assignment(self, mock_schedule_service, mock_worker_service):
-        mock_schedule_service.get_assignment.side_effect = NotFoundError("not found")
+        mock_schedule_service.department_for_assignment.side_effect = NotFoundError("not found")
         client = make_client(
             role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
         )
@@ -703,8 +748,6 @@ class TestRemoveAssignment:
         # DELETE /schedules/{schedule_id}; the other way round, "assignments" is parsed as a
         # schedule uuid and every removal comes back 422 with nothing in the logs to explain it.
         assignment = make_assignment()
-        mock_schedule_service.get_assignment.return_value = assignment
-        mock_schedule_service.get_schedule.return_value = make_schedule()
         mock_schedule_service.remove_assignment.return_value = _edit_result()
         client = make_client(
             role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service
@@ -718,8 +761,6 @@ class TestRemoveAssignment:
     def test_returns_the_warning_when_the_rota_drops_below_its_minimum(
         self, mock_schedule_service, mock_worker_service
     ):
-        mock_schedule_service.get_assignment.return_value = make_assignment()
-        mock_schedule_service.get_schedule.return_value = make_schedule()
         mock_schedule_service.remove_assignment.return_value = _edit_result(
             warnings=["This rota is now 1 short of the 2 it was planned for."]
         )
@@ -782,8 +823,6 @@ class TestDepartmentScope:
     def test_a_head_of_another_department_is_refused(
         self, mock_schedule_service, mock_reminder_service, outsider, method, path, body
     ):
-        mock_schedule_service.get_schedule.return_value = make_schedule()
-        mock_schedule_service.get_assignment.return_value = make_assignment()
         client = make_client(
             role=UserRole.HOD,
             schedule_service=mock_schedule_service,
@@ -829,7 +868,6 @@ class TestDrafts:
 
     def test_finalizing_one_returns_the_rota(self, mock_schedule_service):
         schedule = make_schedule()
-        mock_schedule_service.get_schedule.return_value = schedule
         mock_schedule_service.finalize_schedule.return_value = schedule
         client = make_client(role=UserRole.HOD, schedule_service=mock_schedule_service)
 
@@ -859,7 +897,16 @@ class TestDrafts:
 
         response = client.delete(f"/api/v1/schedules/departments/{uuid4()}/month?year=2026&month=3&status=final")
         assert response.status_code == 200
+        assert mock_schedule_service.delete_month.call_args.args[1] == MonthRef(year=2026, month=3)
         assert mock_schedule_service.delete_month.call_args.args[2] == ScheduleStatus.FINAL
+
+    @pytest.mark.parametrize("query", ["year=2026&month=13", "year=1999&month=3", "month=3"])
+    def test_deleting_a_month_keeps_the_month_bounds(self, mock_schedule_service, query):
+        # Year and month now come from MonthRef, so its bounds are the route's bounds.
+        client = make_client(role=UserRole.HOD, schedule_service=mock_schedule_service)
+        response = client.delete(f"/api/v1/schedules/departments/{uuid4()}/month?{query}&status=final")
+        assert response.status_code == 422
+        mock_schedule_service.delete_month.assert_not_called()
 
     @pytest.mark.parametrize(
         ("method", "path"),
@@ -870,7 +917,6 @@ class TestDrafts:
         ],
     )
     def test_a_head_of_another_department_is_refused(self, method, path, mock_schedule_service, mock_worker_service):
-        mock_schedule_service.get_schedule.return_value = make_schedule()
         mock_worker_service.authorize_create_assignment.side_effect = PermissionDeniedError("nope")
         client = make_client(
             role=UserRole.HOD, schedule_service=mock_schedule_service, worker_service=mock_worker_service

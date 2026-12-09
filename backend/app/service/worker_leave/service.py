@@ -85,17 +85,6 @@ class WorkerLeaveService:
         records = self.leave_repo.get_active_on(today or date.today())
         return [CurrentLeave(worker_id=r.worker_id, start_date=r.start_date, end_date=r.end_date) for r in records]
 
-    def get_worker_ids_on_leave(self, day: date) -> set[UUID]:
-        """Return the workers who are away on one date.
-
-        Args:
-            day: The date to test.
-
-        Returns:
-            set[UUID]: Workers covered by a leave on that date.
-        """
-        return {r.worker_id for r in self.leave_repo.get_active_on(day)}
-
     def get_clashes(self, worker_id: UUID, start_date: date, end_date: date | None) -> LeaveClashReport:
         """List duties already on the rota inside a proposed leave period.
 
@@ -199,10 +188,7 @@ class WorkerLeaveService:
             ConflictError: If the new range would overlap another leave for the same worker.
         """
         log = self.logger.bind(method="end_leave", leave_id=str(leave_id))
-        existing = self.leave_repo.get_by_id(leave_id)
-        if not existing:
-            log.warning("leave_not_found")
-            raise NotFoundError(f"Leave {leave_id} not found")
+        existing = self._require(leave_id)
         if data.end_date < existing.start_date:
             raise BadRequestError(
                 f"The last day away cannot be before the first ({existing.start_date:%d %b %Y}). "
@@ -238,9 +224,7 @@ class WorkerLeaveService:
             NotFoundError: If it does not exist.
         """
         log = self.logger.bind(method="delete_leave", leave_id=str(leave_id))
-        if not self.leave_repo.get_by_id(leave_id):
-            log.warning("leave_not_found")
-            raise NotFoundError(f"Leave {leave_id} not found")
+        self._require(leave_id)
         self.leave_repo.delete(leave_id)
         log.info("leave_deleted")
 
@@ -259,8 +243,12 @@ class WorkerLeaveService:
         Raises:
             NotFoundError: If the leave does not exist.
         """
+        return self._require(leave_id).worker_id
+
+    def _require(self, leave_id: UUID) -> WorkerLeaveResponse:
+        """The leave, or `NotFoundError`."""
         existing = self.leave_repo.get_by_id(leave_id)
         if not existing:
             self.logger.warning("leave_not_found", leave_id=str(leave_id))
             raise NotFoundError(f"Leave {leave_id} not found")
-        return existing.worker_id
+        return existing

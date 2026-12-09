@@ -13,8 +13,7 @@ class SpecialServiceRepository(BaseRepository[SpecialService]):
 
     `create`, `update`, `delete` and `get_by_id` come from `BaseRepository` unchanged — there is
     nothing special about writing one of these rows. Only the two reads below are domain
-    queries, and `list_all` is named to avoid overriding the base's paginated `get_all` with an
-    incompatible signature.
+    queries.
     """
 
     def __init__(self, client: Client) -> None:

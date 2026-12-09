@@ -1,7 +1,6 @@
 TABLE = "availability"
 
 SELECT_ALL = "*"
-SELECT_WITH_WORKERS = "*, workers(*)"
 
 
 class Columns:

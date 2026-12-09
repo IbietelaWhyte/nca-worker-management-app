@@ -1,11 +1,34 @@
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, EmailStr, Field, computed_field, field_validator
+from pydantic import AfterValidator, BaseModel, EmailStr, Field, StringConstraints, computed_field
 
 from app.core.phone import normalize_phone
 from app.schemas.models import UserRole
+
+
+def _canonical_email(value: str) -> str:
+    # The workers.email unique index is case-sensitive, so store one canonical form.
+    return value.strip().lower()
+
+
+def _optional_phone(value: str | None) -> str | None:
+    # Every entry path must store a dialable number, or the SMS reminder fails silently later.
+    return normalize_phone(value) if value else None
+
+
+# The person fields every way of creating or editing a worker accepts, written once.
+#
+# The CSV import shows people `_VALIDATION_MESSAGES` (workers service), keyed on Pydantic's error
+# type, so these must keep raising the types it maps. StringConstraints strips before the length
+# check inside the string schema, so "  " is still `string_too_short` ("Cannot be empty"); a
+# BeforeValidator beside Field(min_length) turns it into a generic `too_short` that the map does not
+# know. A ValueError from the phone/email validators surfaces as `value_error`, as before.
+PersonName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+CanonicalEmail = Annotated[EmailStr, AfterValidator(_canonical_email)]
+E164Phone = Annotated[str, AfterValidator(normalize_phone)]
+OptionalE164Phone = Annotated[str | None, AfterValidator(_optional_phone)]
 
 
 class Worker(BaseModel):
@@ -23,29 +46,20 @@ class Worker(BaseModel):
     sms_blocked_at: datetime | None = None
     sms_error_code: int | None = None
 
+    @property
+    def full_name(self) -> str:
+        """First and last name, as every text and warning addresses the worker.
+
+        A plain property rather than a computed field, so it never appears in an API response.
+        """
+        return f"{self.first_name} {self.last_name}".strip()
+
 
 class WorkerCreate(BaseModel):
-    first_name: str = Field(min_length=1, max_length=100)
-    last_name: str = Field(min_length=1, max_length=100)
-    email: EmailStr
-    phone: str | None = None
-
-    @field_validator("first_name", "last_name", mode="before")
-    @classmethod
-    def _strip_name(cls, value: str) -> str:
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("email", mode="after")
-    @classmethod
-    def _lowercase_email(cls, value: str) -> str:
-        # The workers.email unique index is case-sensitive, so store one canonical form.
-        return value.strip().lower()
-
-    @field_validator("phone", mode="after")
-    @classmethod
-    def _normalize_phone(cls, value: str | None) -> str | None:
-        # Reminders are sent over SMS, so a stored number must always be dialable.
-        return normalize_phone(value) if value else None
+    first_name: PersonName
+    last_name: PersonName
+    email: CanonicalEmail
+    phone: OptionalE164Phone = None
 
 
 class WorkerResponse(Worker):
@@ -59,27 +73,12 @@ class WorkerResponse(Worker):
 
 
 class WorkerUpdate(BaseModel):
-    first_name: str | None = Field(default=None, min_length=1, max_length=100)
-    last_name: str | None = Field(default=None, min_length=1, max_length=100)
-    phone: str | None = None
-    email: EmailStr | None = None
+    first_name: PersonName | None = None
+    last_name: PersonName | None = None
+    phone: OptionalE164Phone = None
+    email: CanonicalEmail | None = None
     roles: list[UserRole] | None = Field(default=None, min_length=1, description="Must include at least one role")
     assistant_hod_departments: list[UUID] | None = Field(default=None, description="Departments for assistant_hod role")
-
-    @field_validator("first_name", "last_name", mode="before")
-    @classmethod
-    def _strip_name(cls, value: str | None) -> str | None:
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("email", mode="after")
-    @classmethod
-    def _lowercase_email(cls, value: str | None) -> str | None:
-        return value.strip().lower() if value else value
-
-    @field_validator("phone", mode="after")
-    @classmethod
-    def _normalize_phone(cls, value: str | None) -> str | None:
-        return normalize_phone(value) if value else None
 
 
 class WorkerContactMatch(BaseModel):
@@ -98,25 +97,10 @@ class WorkerImportRow(BaseModel):
     is not much use, and the CSV template asks for it.
     """
 
-    first_name: str = Field(min_length=1, max_length=100)
-    last_name: str = Field(min_length=1, max_length=100)
-    email: EmailStr
-    phone: str
-
-    @field_validator("first_name", "last_name", mode="before")
-    @classmethod
-    def _strip_name(cls, value: str) -> str:
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("email", mode="after")
-    @classmethod
-    def _lowercase_email(cls, value: str) -> str:
-        return value.strip().lower()
-
-    @field_validator("phone", mode="after")
-    @classmethod
-    def _normalize_phone(cls, value: str) -> str:
-        return normalize_phone(value)
+    first_name: PersonName
+    last_name: PersonName
+    email: CanonicalEmail
+    phone: E164Phone
 
 
 # Outcome of a single CSV row.

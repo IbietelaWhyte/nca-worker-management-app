@@ -1,7 +1,11 @@
 from datetime import date
 
+import pytest
+
 from app.service.special_services.rules import (
     LAST_WEEK_OF_MONTH,
+    _to_python_weekday,
+    db_day_of_week,
     nth_weekday_of_month,
     resolve_special_dates,
 )
@@ -142,3 +146,23 @@ class TestResolveSpecialDates:
 
     def test_nothing_configured_is_not_an_error(self):
         assert resolve_special_dates([], [], date(2026, 8, 1), date(2026, 8, 31)) == {}
+
+
+class TestDbDayOfWeek:
+    """The inverse conversion, checked against real dates so a self-consistent bug cannot pass."""
+
+    @pytest.mark.parametrize(
+        "day,expected",
+        [
+            (date(2026, 8, 2), 0),  # a Sunday
+            (date(2026, 8, 3), 1),  # Monday
+            (date(2026, 8, 8), 6),  # Saturday
+        ],
+    )
+    def test_matches_the_database_convention(self, day, expected):
+        assert db_day_of_week(day) == expected
+
+    def test_round_trips_with_the_forward_conversion(self):
+        for offset in range(7):
+            day = date(2026, 8, 2 + offset)
+            assert _to_python_weekday(db_day_of_week(day)) == day.weekday()

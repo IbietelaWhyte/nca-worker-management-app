@@ -14,7 +14,6 @@ class Columns:
     DEPARTMENT_ID = "department_id"
     NAME = "name"
     DESCRIPTION = "description"
-    WORKERS_PER_SLOT = "workers_per_slot"
 
 
 class RequirementColumns:

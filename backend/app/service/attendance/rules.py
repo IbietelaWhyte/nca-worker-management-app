@@ -11,7 +11,7 @@ would judge the entire rota four hours late. `settings.church_timezone` is that 
 nothing outside this module should be doing the arithmetic.
 """
 
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time
 from zoneinfo import ZoneInfo
 
 from app.schemas.attendance.models import AttendanceState
@@ -99,8 +99,3 @@ def state_of(
     if marked_absent_at is not None:
         return AttendanceState.EXCUSED if excused else AttendanceState.ABSENT
     return AttendanceState.NOT_RECORDED
-
-
-def grace_window_ends(scheduled_date: date, start_time: time, grace_minutes: int, tz: ZoneInfo) -> datetime:
-    """The instant after which an arrival is late. Exists so the frontend can say so."""
-    return service_start(scheduled_date, start_time, tz) + timedelta(minutes=grace_minutes)
