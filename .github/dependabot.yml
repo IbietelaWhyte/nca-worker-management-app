@@ -20,6 +20,16 @@ updates:
         patterns: ['*']
         update-types: [minor, patch]
 
+  # The backend's base image and uv. The trixie suite is pinned by tag, so these PRs move the
+  # Python patch release and OpenSSL 3.5.x updates, never the Debian release.
+  - package-ecosystem: docker
+    directory: /backend
+    schedule:
+      interval: weekly
+    groups:
+      backend-image:
+        patterns: ['*']
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
