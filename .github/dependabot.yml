@@ -19,6 +19,12 @@ updates:
       backend:
         patterns: ['*']
         update-types: [minor, patch]
+    # supabase 2.x requires httpx<0.29, so raising our floor to 0.29 makes uv resolve supabase
+    # 3.0.0a1, an alpha with a different API (PR #145). Lift this once supabase 3 is stable and
+    # the backend has been moved to it.
+    ignore:
+      - dependency-name: httpx
+        versions: ['>=0.29']
 
   # The backend's base image and uv. The trixie suite is pinned by tag, so these PRs move the
   # Python patch release and OpenSSL 3.5.x updates, never the Debian release.
