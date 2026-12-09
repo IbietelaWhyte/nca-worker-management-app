@@ -61,18 +61,18 @@ class TestGetOrCreateTokenId:
 class TestResolveWorkerId:
     def test_returns_the_workers_id(self, service, mock_token_repo):
         worker_id = uuid4()
-        mock_token_repo.get_by_token.return_value = make_token(worker_id=worker_id)
+        mock_token_repo.get_by_id.return_value = make_token(worker_id=worker_id)
 
         assert service.resolve_worker_id(uuid4()) == worker_id
 
     def test_raises_for_an_unknown_token(self, service, mock_token_repo):
-        mock_token_repo.get_by_token.return_value = None
+        mock_token_repo.get_by_id.return_value = None
 
         with pytest.raises(NotFoundError, match="Token not found"):
             service.resolve_worker_id(uuid4())
 
     def test_raises_for_an_expired_link(self, service, mock_token_repo):
-        mock_token_repo.get_by_token.return_value = make_token(
+        mock_token_repo.get_by_id.return_value = make_token(
             expires_at=datetime.now(timezone.utc) - timedelta(minutes=1)
         )
 
@@ -84,6 +84,6 @@ class TestResolveWorkerId:
         # raise TypeError deep inside the availability page rather than saying "expired".
         naive_future = (datetime.now(timezone.utc) + timedelta(days=1)).replace(tzinfo=None)
         worker_id = uuid4()
-        mock_token_repo.get_by_token.return_value = make_token(worker_id=worker_id, expires_at=naive_future)
+        mock_token_repo.get_by_id.return_value = make_token(worker_id=worker_id, expires_at=naive_future)
 
         assert service.resolve_worker_id(uuid4()) == worker_id

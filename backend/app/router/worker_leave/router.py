@@ -8,7 +8,7 @@ from app.core.dependencies import (
     get_worker_leave_service,
     get_worker_service,
 )
-from app.schemas.models import TokenPayload, UserRole
+from app.schemas.models import TokenPayload
 from app.schemas.worker_leave.models import (
     CurrentLeave,
     LeaveClashReport,
@@ -76,10 +76,7 @@ def create_worker_leave(
     worker_service: WorkerService = Depends(get_worker_service),
 ) -> WorkerLeaveResponse:
     worker_service.authorize_manage_worker(token, worker_id)
-    # Same idiom as the availability prompt router: an admin need not have a worker profile at
-    # all, so resolving one is skipped for them rather than allowed to fail.
-    actor = None if token.role == UserRole.ADMIN else worker_service.get_worker_for_token(token)
-    return service.create_leave(worker_id, data, actor.id if actor else None)
+    return service.create_leave(worker_id, data, worker_service.actor_id(token))
 
 
 @router.patch("/{leave_id}", response_model=WorkerLeaveResponse)

@@ -205,7 +205,7 @@ class AvailabilityPromptService:
             token_id = self.token_service.get_or_create_token_id(worker.id)
             outcome = self.sms_service.send_availability_prompt(
                 to=worker.phone,
-                worker_name=f"{worker.first_name} {worker.last_name}".strip(),
+                worker_name=worker.full_name,
                 department_name=department_name,
                 availability_url=f"{settings.frontend_url}/availability/{token_id}",
             )

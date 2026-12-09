@@ -7,7 +7,6 @@ import pytest
 from app.core.config import settings
 from app.core.exceptions import BadRequestError, TooManyRequestsError
 from app.repository.schedules.repository import ScheduleRepository
-from app.repository.workers.repository import WorkerRepository
 from app.schemas.departments.models import DepartmentResponse
 from app.schemas.schedules.models import AssignmentResponse, DueReminder, ScheduleResponse
 from app.schemas.subteams.models import SubteamResponse
@@ -105,16 +104,10 @@ def mock_sms_service():
 
 
 @pytest.fixture
-def mock_worker_repo():
-    return MagicMock(spec=WorkerRepository)
-
-
-@pytest.fixture
-def service(mock_schedule_repo, mock_sms_service, mock_worker_repo, mock_department_repo):
+def service(mock_schedule_repo, mock_sms_service, mock_department_repo):
     return ReminderService(
         schedule_repo=mock_schedule_repo,
         sms_service=mock_sms_service,
-        worker_repo=mock_worker_repo,
         department_repo=mock_department_repo,
     )
 
@@ -405,7 +398,6 @@ class TestSchedulerLifecycle:
         service = ReminderService(
             schedule_repo=mock_schedule_repo,
             sms_service=mock_sms_service,
-            worker_repo=MagicMock(spec=WorkerRepository),
             department_repo=MagicMock(),
             prompt_service=MagicMock(),
         )

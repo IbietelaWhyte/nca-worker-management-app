@@ -1,9 +1,6 @@
 from enum import StrEnum
-from typing import Generic, TypeVar
 
 from pydantic import BaseModel
-
-T = TypeVar("T")
 
 
 class DayOfWeek(StrEnum):
@@ -62,13 +59,6 @@ class TokenPayload(BaseModel):
 # List endpoints that page keep returning a plain array, so the total rides in a header instead.
 # main.py exposes it through CORS, without which the browser hides it from a cross-origin caller.
 TOTAL_COUNT_HEADER = "X-Total-Count"
-
-
-class PaginatedResponse(BaseModel, Generic[T]):
-    items: list[T]
-    total: int
-    page: int
-    page_size: int
 
 
 class MessageResponse(BaseModel):

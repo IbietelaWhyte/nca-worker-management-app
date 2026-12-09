@@ -94,8 +94,8 @@ def finalize_month(
 @router.delete("/departments/{department_id}/month", response_model=MonthActionResult)
 def delete_month(
     department_id: UUID,
-    year: int = Query(ge=2020, le=2100),
-    month: int = Query(ge=1, le=12),
+    # ?year=&month= with MonthRef's bounds, declared once on the model.
+    month: MonthRef = Depends(),
     schedule_status: ScheduleStatus = Query(alias="status"),
     token: TokenPayload = HODUser,
     service: ScheduleService = Depends(get_schedule_service),
@@ -103,7 +103,7 @@ def delete_month(
 ) -> MonthActionResult:
     """Delete a month's drafts, or its upcoming finalized rotas (texting whoever had been told)."""
     worker_service.authorize_create_assignment(token, department_id)
-    return service.delete_month(department_id, MonthRef(year=year, month=month), schedule_status)
+    return service.delete_month(department_id, month, schedule_status)
 
 
 @router.post("/{schedule_id}/finalize", response_model=ScheduleResponse)
@@ -114,7 +114,7 @@ def finalize_schedule(
     worker_service: WorkerService = Depends(get_worker_service),
 ) -> ScheduleResponse:
     """Finalize one draft rota."""
-    worker_service.authorize_create_assignment(token, service.get_schedule(schedule_id).department_id)
+    worker_service.authorize_create_assignment(token, service.department_for_schedule(schedule_id))
     return service.finalize_schedule(schedule_id, token.email)
 
 
@@ -216,7 +216,7 @@ def list_assignable_workers(
     Behind the same gate as the add itself: this is the department's roster minus the people
     already serving, which is not something a plain worker should be able to enumerate.
     """
-    worker_service.authorize_create_assignment(token, service.get_schedule(schedule_id).department_id)
+    worker_service.authorize_create_assignment(token, service.department_for_schedule(schedule_id))
     return service.get_assignable_workers(schedule_id)
 
 
@@ -233,7 +233,7 @@ def add_assignment(
     worker_service: WorkerService = Depends(get_worker_service),
 ) -> ScheduleEditResult:
     """Put another worker on a generated rota, and text them."""
-    worker_service.authorize_create_assignment(token, service.get_schedule(schedule_id).department_id)
+    worker_service.authorize_create_assignment(token, service.department_for_schedule(schedule_id))
     return service.add_assignment(schedule_id, data.worker_id)
 
 
@@ -246,8 +246,7 @@ def replace_assignment_worker(
     worker_service: WorkerService = Depends(get_worker_service),
 ) -> ScheduleEditResult:
     """Swap one worker out of a duty and another in. Both are texted."""
-    assignment = service.get_assignment(assignment_id)
-    worker_service.authorize_create_assignment(token, service.get_schedule(assignment.schedule_id).department_id)
+    worker_service.authorize_create_assignment(token, service.department_for_assignment(assignment_id))
     return service.replace_assignment_worker(assignment_id, data.worker_id)
 
 
@@ -263,8 +262,7 @@ def remove_assignment(
     Returns the schedule rather than 204: a removal can leave the rota short, and the warning
     saying so is the whole reason a head is told anything at all.
     """
-    assignment = service.get_assignment(assignment_id)
-    worker_service.authorize_create_assignment(token, service.get_schedule(assignment.schedule_id).department_id)
+    worker_service.authorize_create_assignment(token, service.department_for_assignment(assignment_id))
     return service.remove_assignment(assignment_id)
 
 
@@ -275,7 +273,7 @@ def delete_schedule(
     service: ScheduleService = Depends(get_schedule_service),
     worker_service: WorkerService = Depends(get_worker_service),
 ) -> None:
-    worker_service.authorize_create_assignment(token, service.get_schedule(schedule_id).department_id)
+    worker_service.authorize_create_assignment(token, service.department_for_schedule(schedule_id))
     service.delete_schedule(schedule_id)
 
 
@@ -307,8 +305,7 @@ def update_assignment_role(
     worker_service: WorkerService = Depends(get_worker_service),
 ) -> AssignmentResponse:
     """Override the department role on an assignment (omit department_role_id to clear)."""
-    assignment = service.get_assignment(assignment_id)
-    worker_service.authorize_create_assignment(token, service.get_schedule(assignment.schedule_id).department_id)
+    worker_service.authorize_create_assignment(token, service.department_for_assignment(assignment_id))
     return service.update_assignment_role(assignment_id, department_role_id)
 
 
@@ -344,6 +341,6 @@ def send_reminders_for_schedule(
     worker_service: WorkerService = Depends(get_worker_service),
 ) -> MessageResponse:
     """Manually trigger reminders for a specific schedule. Rate-limited per schedule; see SMSService."""
-    worker_service.authorize_create_assignment(token, service.get_schedule(schedule_id).department_id)
+    worker_service.authorize_create_assignment(token, service.department_for_schedule(schedule_id))
     reminded = reminder_service.trigger_for_schedule(schedule_id)
     return MessageResponse(message=f"Reminded {reminded} worker(s) for schedule {schedule_id}")

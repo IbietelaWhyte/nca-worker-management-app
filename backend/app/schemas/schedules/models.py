@@ -156,12 +156,20 @@ class Schedule(BaseModel):
     departments: DepartmentResponse | None = None
 
 
-class ScheduleCreate(BaseModel):
+class MonthRef(BaseModel):
+    """One calendar month, for the actions that work on a department's whole month."""
+
+    year: int = Field(ge=2020, le=2100)
+    month: int = Field(ge=1, le=12)
+
+
+class ScheduleBase(BaseModel):
+    """What every generated schedule is made from: one date (`ScheduleCreate`) or a month of them."""
+
     department_id: UUID
     scope: ScopeType
     subteam_id: UUID | None = None
     title: str
-    scheduled_date: date
     start_time: time
     end_time: time
     notes: str | None = None
@@ -170,12 +178,20 @@ class ScheduleCreate(BaseModel):
     reminder_timezone: ReminderTimezone = Field(default_factory=lambda: settings.church_timezone)
 
     @model_validator(mode="after")
-    def validate_scope_fields(self) -> "ScheduleCreate":
+    def validate_scope_and_times(self) -> "ScheduleBase":
         if self.scope == ScopeType.SUBTEAM and self.subteam_id is None:
             raise ValueError("subteam_id is required when scope is 'subteam'")
         if self.scope in [ScopeType.DEPARTMENT_ONLY, ScopeType.DEPARTMENT_ALL] and self.subteam_id is not None:
             raise ValueError("subteam_id must be None for department-level scopes")
+        # schedules.chk_times enforces this too, but tripping it is a 500 for one date and a failed
+        # month for a bulk insert, so catch it here as a message the head can act on.
+        if self.end_time <= self.start_time:
+            raise ValueError("end_time must be after start_time")
         return self
+
+
+class ScheduleCreate(ScheduleBase):
+    scheduled_date: date
 
 
 class AssignmentResponse(BaseModel):
@@ -314,36 +330,7 @@ class AttendanceResult(BaseModel):
 # ----------------------------------------------------------------
 
 
-class MonthlyScheduleBase(BaseModel):
-    """Fields shared by every schedule created in one monthly run."""
-
-    department_id: UUID
-    scope: ScopeType
-    subteam_id: UUID | None = None
-    title: str
-    start_time: time
-    end_time: time
-    notes: str | None = None
-    reminder_days_before: ReminderLeadTimes
-    reminder_hour: ReminderHour = Field(default_factory=lambda: settings.reminder_hour)
-    reminder_timezone: ReminderTimezone = Field(default_factory=lambda: settings.church_timezone)
-
-    @model_validator(mode="after")
-    def validate_scope_and_times(self) -> "MonthlyScheduleBase":
-        if self.scope == ScopeType.SUBTEAM and self.subteam_id is None:
-            raise ValueError("subteam_id is required when scope is 'subteam'")
-        if self.scope in [ScopeType.DEPARTMENT_ONLY, ScopeType.DEPARTMENT_ALL] and self.subteam_id is not None:
-            raise ValueError("subteam_id must be None for department-level scopes")
-        # schedules.chk_times enforces this too, but a bulk insert that trips a DB
-        # constraint fails the whole month — catch it before any row is written.
-        if self.end_time <= self.start_time:
-            raise ValueError("end_time must be after start_time")
-        return self
-
-
-class MonthlySchedulePreviewRequest(MonthlyScheduleBase):
-    year: int = Field(ge=2020, le=2100)
-    month: int = Field(ge=1, le=12)
+class MonthlySchedulePreviewRequest(ScheduleBase, MonthRef):
     days_of_week: list[DayOfWeek] = Field(min_length=1, max_length=7)
 
     @model_validator(mode="after")
@@ -417,7 +404,7 @@ class DateSelection(BaseModel):
     worker_ids: list[UUID] = Field(min_length=1)
 
 
-class MonthlyScheduleCommitRequest(MonthlyScheduleBase):
+class MonthlyScheduleCommitRequest(ScheduleBase):
     dates: list[DateSelection] = Field(min_length=1)
     # Save without telling anybody. A draft is edited freely and texts nobody until it is finalized.
     draft: bool = False
@@ -428,13 +415,6 @@ class MonthlyScheduleCommitRequest(MonthlyScheduleBase):
         if len(seen) != len(self.dates):
             raise ValueError("dates must not contain duplicate scheduled_date values")
         return self
-
-
-class MonthRef(BaseModel):
-    """One calendar month, for the actions that work on a department's whole month."""
-
-    year: int = Field(ge=2020, le=2100)
-    month: int = Field(ge=1, le=12)
 
 
 class MonthActionResult(BaseModel):

@@ -94,7 +94,7 @@ class ConfirmationTokenService:
         Raises:
             NotFoundError: If no such token exists.
         """
-        token = self.token_repo.get_by_token(token_id)
+        token = self.token_repo.get_by_id(token_id)
         if not token:
             self.logger.warning("confirmation_token_not_found", method="_require_token")
             raise NotFoundError("Token not found")
