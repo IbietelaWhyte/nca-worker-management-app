@@ -23,7 +23,6 @@ SELECT_ASSIGNMENT_WITH_RELATIONS = "*, workers!worker_id(*), subteams(*), depart
 # A worker's own duty list names the department and the job they are doing in it, the same two
 # facts the SMS and the confirmation page carry — a worker serving in several departments cannot
 # tell their Sundays apart from the schedule title alone.
-SELECT_ASSIGNMENTS_WITH_SCHEDULE = "*, schedules(*, departments(*)), department_roles(*)"
 # The worker's own duties hide drafts, which needs a filter on the schedule - and a filter on a
 # non-inner embed only nulls the embed, leaving the assignment row behind with no schedule.
 SELECT_ASSIGNMENTS_WITH_SCHEDULE_INNER_FOR_WORKER = "*, schedules!inner(*, departments(*)), department_roles(*)"

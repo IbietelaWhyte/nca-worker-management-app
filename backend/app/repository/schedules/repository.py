@@ -2,6 +2,7 @@ from datetime import date, datetime, timezone
 from typing import Any
 from uuid import UUID
 
+import structlog
 from supabase import Client
 
 from app.core.logging import get_logger
@@ -171,7 +172,7 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
             .order(f"{q.TABLE}({q.Columns.SCHEDULED_DATE})", desc=True)
             .execute()
         )
-        assignments = [AssignmentResponse.model_validate(row) for row in response.data or []]
+        assignments = self._to_model_list(response.data or [], AssignmentResponse)
         log.debug("fetched_assignments_for_worker", count=len(assignments))
         return assignments
 
@@ -206,49 +207,16 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
             .order(f"{q.TABLE}({q.Columns.SCHEDULED_DATE})")
             .execute()
         )
-        assignments = [AssignmentResponse.model_validate(row) for row in response.data or []]
+        assignments = self._to_model_list(response.data or [], AssignmentResponse)
         log.debug("fetched_upcoming_assignments_for_worker", count=len(assignments))
         return assignments
-
-    def get_workers_scheduled_on_date(self, scheduled_date: date) -> list[UUID]:
-        """
-        Retrieve worker IDs who have schedule assignments on a specific date.
-
-        This method checks for any existing assignments (regardless of status) on the
-        given date to prevent double-scheduling workers. It queries the schedule_assignments
-        table and filters using the related schedules table's scheduled_date field.
-
-        Args:
-            scheduled_date (date): The date to check for existing assignments.
-
-        Returns:
-            list[UUID]: A list of worker IDs who have assignments on the given date.
-                       Returns an empty list if no workers are scheduled on that date.
-        """
-        log = self.logger.bind(method="get_workers_scheduled_on_date", scheduled_date=scheduled_date.isoformat())
-        # Query schedule_assignments with schedules join, filter by schedules.scheduled_date
-        # Must include schedules!inner(*) in SELECT to create the inner join and enable filtering on schedules table
-        response = (
-            self.client.table(q.ASSIGNMENTS_TABLE)
-            .select(f"{q.AssignmentColumns.WORKER_ID}, {q.TABLE}!inner(*)")
-            .eq(f"{q.TABLE}.{q.Columns.SCHEDULED_DATE}", scheduled_date.isoformat())
-            .execute()
-        )
-        worker_ids = [
-            UUID(str(row[q.AssignmentColumns.WORKER_ID]))
-            for row in (response.data or [])
-            if isinstance(row, dict) and q.AssignmentColumns.WORKER_ID in row
-        ]
-        log.debug("found_workers_scheduled_on_date", count=len(worker_ids), worker_ids=[str(wid) for wid in worker_ids])
-        return worker_ids
 
     def get_workers_scheduled_in_range(self, start_date: date, end_date: date) -> dict[date, set[UUID]]:
         """
         Retrieve, per date, the workers already assigned anywhere in the org.
 
-        The range equivalent of `get_workers_scheduled_on_date` — one round-trip for a
-        whole month instead of one per date, which is what makes monthly generation
-        viable against the capped connection pool.
+        One round-trip for a whole range instead of one per date, which is what makes monthly
+        generation viable against the capped connection pool. A single date is the one-day range.
 
         Args:
             start_date (date): The start of the range (inclusive).
@@ -323,7 +291,7 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
             .eq(f"{q.TABLE}.{q.Columns.DEPARTMENT_ID}", str(department_id))
             .execute()
         )
-        assignments = [AssignmentResponse.model_validate(row) for row in response.data or []]
+        assignments = self._to_model_list(response.data or [], AssignmentResponse)
         log.debug("fetched_assignment_history", count=len(assignments))
         return assignments
 
@@ -427,9 +395,48 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
         if not assignments:
             return []
         response = self.client.table(q.ASSIGNMENTS_TABLE).insert(assignments).execute()
-        created = [AssignmentResponse.model_validate(row) for row in response.data or []]
+        created = self._to_model_list(response.data or [], AssignmentResponse)
         log.info("bulk_assignments_created", created_count=len(created))
         return created
+
+    def _read_assignment(self, assignment_id: UUID, select: str, method: str) -> AssignmentResponse | None:
+        """One assignment with the embeds `select` names, or None. Shared by the two getters."""
+        response = (
+            self.client.table(q.ASSIGNMENTS_TABLE)
+            .select(select)
+            .eq(q.AssignmentColumns.ID, str(assignment_id))
+            .maybe_single()
+            .execute()
+        )
+        assignment = AssignmentResponse.model_validate(response.data) if response else None
+        if not assignment:
+            self.logger.bind(method=method, assignment_id=str(assignment_id)).warning("assignment_not_found")
+        return assignment
+
+    def _update_assignment(
+        self,
+        assignment_id: UUID,
+        payload: dict[str, Any],
+        log: structlog.stdlib.BoundLogger,
+        event: str,
+        **fields: Any,
+    ) -> AssignmentResponse | None:
+        """Update one assignment, then re-read it with its embeds; None if no assignment has that id.
+
+        The re-read is not optional: a PostgREST write returns base-table columns only, and every
+        caller renders the worker, subteam and role (see "A write does not return its embeds").
+        """
+        response = (
+            self.client.table(q.ASSIGNMENTS_TABLE)
+            .update(payload)
+            .eq(q.AssignmentColumns.ID, str(assignment_id))
+            .execute()
+        )
+        if not response.data:
+            log.warning("assignment_not_found")
+            return None
+        log.info(event, **fields)
+        return self.get_assignment_by_id(assignment_id)
 
     def get_assignment_by_id(self, assignment_id: UUID) -> AssignmentResponse | None:
         """
@@ -442,18 +449,7 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
             AssignmentResponse | None: The assignment if found, None otherwise, with the worker,
                                        subteam and role embedded.
         """
-        log = self.logger.bind(method="get_assignment_by_id", assignment_id=str(assignment_id))
-        response = (
-            self.client.table(q.ASSIGNMENTS_TABLE)
-            .select(q.SELECT_ASSIGNMENT_WITH_RELATIONS)
-            .eq(q.AssignmentColumns.ID, str(assignment_id))
-            .maybe_single()
-            .execute()
-        )
-        assignment = AssignmentResponse.model_validate(response.data) if response else None
-        if not assignment:
-            log.warning("assignment_not_found")
-        return assignment
+        return self._read_assignment(assignment_id, q.SELECT_ASSIGNMENT_WITH_RELATIONS, "get_assignment_by_id")
 
     def update_assignment_role(self, assignment_id: UUID, department_role_id: UUID | None) -> AssignmentResponse | None:
         """
@@ -472,19 +468,10 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
             assignment_id=str(assignment_id),
             department_role_id=str(department_role_id) if department_role_id else None,
         )
-        response = (
-            self.client.table(q.ASSIGNMENTS_TABLE)
-            .update({q.AssignmentColumns.DEPARTMENT_ROLE_ID: str(department_role_id) if department_role_id else None})
-            .eq(q.AssignmentColumns.ID, str(assignment_id))
-            .execute()
+        role = str(department_role_id) if department_role_id else None
+        return self._update_assignment(
+            assignment_id, {q.AssignmentColumns.DEPARTMENT_ROLE_ID: role}, log, "assignment_role_updated"
         )
-        if not response.data:
-            log.warning("assignment_not_found")
-            return None
-        # Same re-read as update_assignment_status, for the same reason.
-        assignment = self.get_assignment_by_id(assignment_id)
-        log.info("assignment_role_updated")
-        return assignment
 
     def get_assignment_with_schedule(self, assignment_id: UUID) -> AssignmentResponse | None:
         """
@@ -502,18 +489,9 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
             AssignmentResponse | None: The assignment with `schedules` and `workers` embedded,
                                        or None if no assignment has that id.
         """
-        log = self.logger.bind(method="get_assignment_with_schedule", assignment_id=str(assignment_id))
-        response = (
-            self.client.table(q.ASSIGNMENTS_TABLE)
-            .select(q.SELECT_ASSIGNMENT_WITH_SCHEDULE_AND_WORKER)
-            .eq(q.AssignmentColumns.ID, str(assignment_id))
-            .maybe_single()
-            .execute()
+        return self._read_assignment(
+            assignment_id, q.SELECT_ASSIGNMENT_WITH_SCHEDULE_AND_WORKER, "get_assignment_with_schedule"
         )
-        assignment = AssignmentResponse.model_validate(response.data) if response else None
-        if not assignment:
-            log.warning("assignment_not_found")
-        return assignment
 
     def reassign_assignment(
         self,
@@ -616,26 +594,15 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
                                        if no assignment has that id.
         """
         log = self.logger.bind(method="set_check_in", assignment_id=str(assignment_id), is_late=is_late)
-        response = (
-            self.client.table(q.ASSIGNMENTS_TABLE)
-            .update(
-                {
-                    q.AssignmentColumns.CHECKED_IN_AT: checked_in_at.isoformat(),
-                    q.AssignmentColumns.CHECKED_IN_BY: str(checked_in_by) if checked_in_by else None,
-                    q.AssignmentColumns.MINUTES_LATE: minutes_late,
-                    q.AssignmentColumns.IS_LATE: is_late,
-                    q.AssignmentColumns.MARKED_ABSENT_AT: None,
-                    q.AssignmentColumns.EXCUSED: False,
-                }
-            )
-            .eq(q.AssignmentColumns.ID, str(assignment_id))
-            .execute()
-        )
-        if not response.data:
-            log.warning("assignment_not_found")
-            return None
-        log.info("attendance_checked_in", minutes_late=minutes_late)
-        return self.get_assignment_by_id(assignment_id)
+        payload = {
+            q.AssignmentColumns.CHECKED_IN_AT: checked_in_at.isoformat(),
+            q.AssignmentColumns.CHECKED_IN_BY: str(checked_in_by) if checked_in_by else None,
+            q.AssignmentColumns.MINUTES_LATE: minutes_late,
+            q.AssignmentColumns.IS_LATE: is_late,
+            q.AssignmentColumns.MARKED_ABSENT_AT: None,
+            q.AssignmentColumns.EXCUSED: False,
+        }
+        return self._update_assignment(assignment_id, payload, log, "attendance_checked_in", minutes_late=minutes_late)
 
     def clear_check_in(self, assignment_id: UUID, absent_at: datetime | None) -> AssignmentResponse | None:
         """Undo a check-in, back to absent if attendance is closed and to nothing if it is not.
@@ -652,25 +619,16 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
             AssignmentResponse | None: The updated assignment, or None if no assignment has that id.
         """
         log = self.logger.bind(method="clear_check_in", assignment_id=str(assignment_id))
-        response = (
-            self.client.table(q.ASSIGNMENTS_TABLE)
-            .update(
-                {
-                    q.AssignmentColumns.CHECKED_IN_AT: None,
-                    q.AssignmentColumns.CHECKED_IN_BY: None,
-                    q.AssignmentColumns.MINUTES_LATE: None,
-                    q.AssignmentColumns.IS_LATE: False,
-                    q.AssignmentColumns.MARKED_ABSENT_AT: absent_at.isoformat() if absent_at else None,
-                }
-            )
-            .eq(q.AssignmentColumns.ID, str(assignment_id))
-            .execute()
+        payload = {
+            q.AssignmentColumns.CHECKED_IN_AT: None,
+            q.AssignmentColumns.CHECKED_IN_BY: None,
+            q.AssignmentColumns.MINUTES_LATE: None,
+            q.AssignmentColumns.IS_LATE: False,
+            q.AssignmentColumns.MARKED_ABSENT_AT: absent_at.isoformat() if absent_at else None,
+        }
+        return self._update_assignment(
+            assignment_id, payload, log, "attendance_check_in_cleared", left_absent=absent_at is not None
         )
-        if not response.data:
-            log.warning("assignment_not_found")
-            return None
-        log.info("attendance_check_in_cleared", left_absent=absent_at is not None)
-        return self.get_assignment_by_id(assignment_id)
 
     def mark_absent(self, assignment_ids: list[UUID], absent_at: datetime, excused: bool) -> int:
         """Stamp a batch of duties absent in one statement.
@@ -780,17 +738,8 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
             AssignmentResponse | None: The updated assignment, or None if no assignment has that id.
         """
         log = self.logger.bind(method="set_excused", assignment_id=str(assignment_id), excused=excused)
-        response = (
-            self.client.table(q.ASSIGNMENTS_TABLE)
-            .update({q.AssignmentColumns.EXCUSED: excused})
-            .eq(q.AssignmentColumns.ID, str(assignment_id))
-            .execute()
-        )
-        if not response.data:
-            log.warning("assignment_not_found")
-            return None
-        log.info("attendance_excused_set")
-        return self.get_assignment_by_id(assignment_id)
+        payload = {q.AssignmentColumns.EXCUSED: excused}
+        return self._update_assignment(assignment_id, payload, log, "attendance_excused_set")
 
     def set_attendance_closed(
         self, schedule_id: UUID, closed_at: datetime | None, closed_by: UUID | None
@@ -906,35 +855,6 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
             log.warning("assignment_not_found")
         return deleted
 
-    def delete_assignments_for_schedule(self, schedule_id: UUID) -> bool:
-        """
-        Delete all worker assignments associated with a specific schedule.
-
-        This method removes all assignment records linked to a schedule, typically used
-        when deleting a schedule or when regenerating assignments for a schedule.
-
-        Args:
-            schedule_id (UUID): The unique identifier of the schedule whose assignments
-                               should be deleted.
-
-        Returns:
-            bool: True if one or more assignments were deleted, False if no assignments
-                 existed for the schedule.
-        """
-        log = self.logger.bind(method="delete_assignments_for_schedule", schedule_id=str(schedule_id))
-        response = (
-            self.client.table(q.ASSIGNMENTS_TABLE)
-            .delete()
-            .eq(q.AssignmentColumns.SCHEDULE_ID, str(schedule_id))
-            .execute()
-        )
-        deleted = len(response.data) > 0
-        if deleted:
-            log.info("assignments_deleted", count=len(response.data))
-        else:
-            log.debug("no_assignments_to_delete")
-        return deleted
-
     def get_assignments_due_for_reminder(self, check_at: datetime) -> list[DueReminder]:
         """
         Retrieve every reminder due at a given instant.
@@ -958,7 +878,7 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
             q.FUNCTION_GET_ASSIGNMENTS_DUE_FOR_REMINDER, {"check_at": check_at.isoformat()}
         ).execute()
         data = response.data if isinstance(response.data, list) else []
-        reminders = [DueReminder.model_validate(row) for row in data]
+        reminders = self._to_model_list(data, DueReminder)
         log.debug("fetched_assignments_due_for_reminder", count=len(reminders))
         return reminders
 
@@ -975,7 +895,7 @@ class ScheduleRepository(BaseRepository[ScheduleResponse]):
         log = self.logger.bind(method="get_assignments_due_for_notice")
         response = self.client.rpc(q.FUNCTION_GET_ASSIGNMENTS_DUE_FOR_NOTICE, {}).execute()
         data = response.data if isinstance(response.data, list) else []
-        assignments = [AssignmentResponse.model_validate(row) for row in data]
+        assignments = self._to_model_list(data, AssignmentResponse)
         log.debug("fetched_assignments_due_for_notice", count=len(assignments))
         return assignments
 

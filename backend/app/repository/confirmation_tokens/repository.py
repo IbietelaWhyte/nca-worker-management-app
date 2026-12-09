@@ -17,18 +17,6 @@ class ConfirmationTokenRepository(BaseRepository[ConfirmationTokenResponse]):
         super().__init__(client, TABLE, ConfirmationTokenResponse)
         self.logger = logger.bind(repository="ConfirmationTokenRepository")
 
-    def get_by_token(self, token_id: UUID) -> ConfirmationTokenResponse | None:
-        """Fetch a token row by its UUID (the token embedded in the SMS link).
-
-        Args:
-            token_id: The UUID from the confirmation link path parameter.
-
-        Returns:
-            ConfirmationTokenResponse if found, None otherwise.
-        """
-        response = self.client.table(TABLE).select("*").eq("id", str(token_id)).maybe_single().execute()
-        return self._to_model(response.data) if response else None
-
     def get_live_for_worker(self, worker_id: UUID, now: datetime) -> ConfirmationTokenResponse | None:
         """Fetch the worker's newest token that has not expired yet, if any.
 

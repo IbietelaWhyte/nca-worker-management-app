@@ -1,7 +1,8 @@
 from datetime import datetime
+from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 from app.schemas.department_roles.models import DepartmentRoleResponse
 from app.schemas.subteams.models import SubteamResponse
@@ -46,19 +47,18 @@ def _blank_title_to_none(value: str | None) -> str | None:
     return value.strip() or None
 
 
+# The monthly-lead title as both the create and the update accept it: at most 60 characters, and a
+# blank one stored as no title, which is the off switch.
+MonthlyLeadTitle = Annotated[Annotated[str, Field(max_length=60)] | None, AfterValidator(_blank_title_to_none)]
+
+
 class DepartmentCreate(BaseModel):
     name: str
     description: str | None = None
     hod_id: UUID | None = None
     min_workers_per_slot: int = Field(default=1, ge=1)
     max_workers_per_slot: int = Field(default=1, ge=1)
-    monthly_lead_title: str | None = Field(default=None, max_length=60)
-
-    @field_validator("monthly_lead_title")
-    @classmethod
-    def _normalise_title(cls, value: str | None) -> str | None:
-        """See _blank_title_to_none."""
-        return _blank_title_to_none(value)
+    monthly_lead_title: MonthlyLeadTitle = None
 
     @model_validator(mode="after")
     def validate_worker_range(self) -> "DepartmentCreate":
@@ -96,10 +96,4 @@ class DepartmentUpdate(BaseModel):
     max_workers_per_slot: int | None = Field(default=None, ge=1)
     # Unlike the fields above, an explicit null here is meaningful — it turns monthly leads off —
     # so DepartmentService.update_department writes it whenever it was sent, null included.
-    monthly_lead_title: str | None = Field(default=None, max_length=60)
-
-    @field_validator("monthly_lead_title")
-    @classmethod
-    def _normalise_title(cls, value: str | None) -> str | None:
-        """See _blank_title_to_none."""
-        return _blank_title_to_none(value)
+    monthly_lead_title: MonthlyLeadTitle = None

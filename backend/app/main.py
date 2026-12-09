@@ -62,7 +62,7 @@ def create_reminder_service() -> ReminderService:
     token_service = ConfirmationTokenService(token_repo=ConfirmationTokenRepository(client))
     prompt_service = AvailabilityPromptService(
         prompt_repo=AvailabilityPromptRepository(client),
-        department_repo=DepartmentRepository(client),
+        department_repo=department_repo,
         worker_repo=worker_repo,
         sms_service=sms_service,
         token_service=token_service,
@@ -71,7 +71,6 @@ def create_reminder_service() -> ReminderService:
     return ReminderService(
         schedule_repo=schedule_repo,
         sms_service=sms_service,
-        worker_repo=worker_repo,
         department_repo=department_repo,
         prompt_service=prompt_service,
     )

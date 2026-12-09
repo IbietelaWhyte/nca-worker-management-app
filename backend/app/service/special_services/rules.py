@@ -33,6 +33,18 @@ def _to_python_weekday(db_day_of_week: int) -> int:
     return (db_day_of_week - 1) % 7
 
 
+def db_day_of_week(day: date) -> int:
+    """The database's 0=Sunday weekday for a date; the inverse of `_to_python_weekday`.
+
+    Args:
+        day: Any date.
+
+    Returns:
+        int: 0 (Sunday) through 6 (Saturday), matching `DayOfWeek.to_number()`.
+    """
+    return (day.weekday() + 1) % 7
+
+
 def nth_weekday_of_month(year: int, month: int, db_day_of_week: int, nth: int) -> date | None:
     """The nth given weekday of a month, or None when the month has no such occurrence.
 

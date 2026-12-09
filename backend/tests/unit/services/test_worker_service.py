@@ -2,12 +2,13 @@ from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
 import pytest
+from pydantic import ValidationError
 from supabase_auth.errors import AuthApiError
 
 from app.core.config import settings
 from app.core.exceptions import AppError, BadRequestError, ConflictError, NotFoundError, PermissionDeniedError
 from app.schemas.models import TokenPayload, UserRole, WorkerStatus
-from app.schemas.workers.models import WorkerContactMatch, WorkerCreate, WorkerUpdate
+from app.schemas.workers.models import WorkerContactMatch, WorkerCreate, WorkerImportRow, WorkerUpdate
 from app.service.workers.service import WorkerService
 from tests.unit.services.conftest import (
     make_assignment,
@@ -355,16 +356,6 @@ class TestDeleteWorker:
             service.delete_worker(worker.id)
 
 
-class TestSearchWorkers:
-    def test_returns_matching_workers(self, service, mock_worker_repo):
-        workers = [make_worker(first_name="Samuel"), make_worker(first_name="Sara")]
-        mock_worker_repo.search.return_value = (workers, 2)
-
-        result = service.search_workers("sa")
-        assert len(result) == 2
-        mock_worker_repo.search.assert_called_once_with("sa")
-
-
 class TestUpdateWorkerAssistantHodDepartments:
     """Regression tests for the assistant_hod department diff in update_worker.
 
@@ -442,6 +433,21 @@ class TestCanManageWorker:
 
         assert service.can_manage_worker(manager_id, worker_id) is False
         mock_department_repo.get_departments_for_worker.assert_not_called()
+
+
+class TestActorId:
+    """Who to record as having done something: the caller's worker, or nobody for an admin."""
+
+    def test_an_admin_is_recorded_as_nobody(self, service, mock_worker_repo):
+        # An admin need not have a worker profile; resolving one would fail rather than help.
+        assert service.actor_id(_token(role=UserRole.ADMIN)) is None
+        mock_worker_repo.get_by_auth_user_id.assert_not_called()
+
+    def test_a_head_is_recorded_as_their_worker(self, service, mock_worker_repo):
+        worker = make_worker()
+        mock_worker_repo.get_by_auth_user_id.return_value = worker
+
+        assert service.actor_id(_token(role=UserRole.HOD)) == worker.id
 
 
 class TestGetWorkerForToken:
@@ -608,6 +614,17 @@ class TestAuthorizeCreateAssignment:
 
 
 class TestListVisibleWorkers:
+    def test_loads_every_workers_roles_in_one_batch(self, service, mock_worker_repo):
+        # One roles query for the page, not one per worker.
+        w1, w2 = make_worker(), make_worker()
+        mock_worker_repo.search.return_value = ([w1, w2], 2)
+        mock_worker_repo.get_roles_for_workers.return_value = {w1.id: [UserRole.HOD]}
+
+        result, _ = service.list_visible_workers(_token(role=UserRole.ADMIN))
+
+        mock_worker_repo.get_roles_for_workers.assert_called_once_with([w1.id, w2.id])
+        assert [w.roles for w in result] == [[UserRole.HOD], []]
+
     def test_admin_sees_all(self, service, mock_worker_repo):
         mock_worker_repo.search.return_value = ([make_worker(), make_worker()], 7)
         mock_worker_repo.get_roles_for_workers.return_value = {}
@@ -698,7 +715,6 @@ class TestListVisibleWorkers:
         assert [w.id for w in result] == [me.id]
         assert total == 1
         # A regular worker never enumerates the full table.
-        mock_worker_repo.get_all.assert_not_called()
         mock_worker_repo.search.assert_not_called()
 
 
@@ -776,43 +792,6 @@ class TestUpdateWorkerRoles:
         mock_worker_repo.replace_worker_roles.assert_called_once_with(worker.id, [UserRole.WORKER, UserRole.HOD])
 
 
-class TestBatchRoleLoading:
-    def test_get_all_workers_loads_roles_in_one_batch(self, service, mock_worker_repo):
-        w1, w2 = make_worker(), make_worker()
-        mock_worker_repo.get_all.return_value = [w1, w2]
-        mock_worker_repo.get_roles_for_workers.return_value = {
-            w1.id: [UserRole.WORKER],
-            w2.id: [UserRole.HOD],
-        }
-
-        result = service.get_all_workers()
-
-        # Single batched query, not one get_worker_roles per worker.
-        mock_worker_repo.get_roles_for_workers.assert_called_once_with([w1.id, w2.id])
-        mock_worker_repo.get_worker_roles.assert_not_called()
-        assert result[0].roles == [UserRole.WORKER]
-        assert result[1].roles == [UserRole.HOD]
-
-    def test_get_active_workers_loads_roles_in_one_batch(self, service, mock_worker_repo):
-        w1 = make_worker()
-        mock_worker_repo.get_active_workers.return_value = [w1]
-        mock_worker_repo.get_roles_for_workers.return_value = {}
-
-        result = service.get_active_workers()
-
-        mock_worker_repo.get_roles_for_workers.assert_called_once_with([w1.id])
-        mock_worker_repo.get_worker_roles.assert_not_called()
-        assert result[0].roles == []  # worker with no roles defaults to empty list
-
-    def test_get_all_workers_forwards_limit_and_offset(self, service, mock_worker_repo):
-        mock_worker_repo.get_all.return_value = []
-        mock_worker_repo.get_roles_for_workers.return_value = {}
-
-        service.get_all_workers(limit=5, offset=10)
-
-        mock_worker_repo.get_all.assert_called_once_with(limit=5, offset=10)
-
-
 def _csv(rows: str) -> bytes:
     """Build CSV bytes with the standard header plus the given data rows."""
     return f"first_name,last_name,email,phone\n{rows}".encode()
@@ -859,6 +838,22 @@ class TestImportWorkers:
         mock_department_repo.assign_workers.assert_called_once_with(
             dept_id, [w.id for w in created], placements={w.id: (None, None) for w in created}
         )
+
+    def test_a_long_name_uses_the_volunteer_wording(self, service):
+        # _VALIDATION_MESSAGES is keyed on Pydantic's error type, so the type must stay
+        # string_too_long or the spreadsheet user sees Pydantic's own text instead of this.
+        result = service.import_workers(_csv(f"{'x' * 101},Lee,a@example.com,+14165550111"), uuid4(), dry_run=True)
+
+        [row] = result.results
+        assert (row.status, row.field, row.error) == ("error", "first_name", "Is too long (maximum 100 characters)")
+
+    @pytest.mark.parametrize("first_name,error_type", [("   ", "string_too_short"), ("x" * 101, "string_too_long")])
+    def test_name_errors_keep_the_types_the_message_map_knows(self, first_name, error_type):
+        # A BeforeValidator beside Field(min_length) turns these into a generic too_short /
+        # too_long that _VALIDATION_MESSAGES does not map.
+        with pytest.raises(ValidationError) as caught:
+            WorkerImportRow(first_name=first_name, last_name="Lee", email="a@example.com", phone="4165550111")
+        assert [e["type"] for e in caught.value.errors()] == [error_type]
 
     def test_reports_spreadsheet_line_numbers(self, service, mock_worker_repo):
         # The header is line 1, so the first data row must report as line 2 — otherwise the user is

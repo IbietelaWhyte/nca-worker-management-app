@@ -28,11 +28,6 @@ Two things shape the design:
   and then nothing for three months. The streak is a sort term and not a filter, so it
   reorders the queue without ever refusing to staff a date: where there are more slots than
   fresh people, the shortest runs come back up. Eligibility is untouched.
-- **A group can require roles.** "At least 1 Teacher and 2 Helpers" is filled first, each
-  role from its own holders in fairness order, then any slots left go to whoever is next
-  regardless of role. Every count is a minimum and the maximum still caps the whole take.
-  A role nobody free holds leaves its slot empty and the group UNDERSTAFFED, rather than
-  handing the slot to somebody who cannot do the job and calling the date planned.
 
   Runs are per kind, so on their own they cannot see somebody serving an ordinary Sunday
   and the special a week later. Whoever served the group's previous service, of any kind,
@@ -47,6 +42,11 @@ Two things shape the design:
   a group is small enough that somebody must repeat — four slots filled from seven people
   means at least one every time — that distinction is the whole difference between the
   repeat rotating and one person absorbing all of them.
+- **A group can require roles.** "At least 1 Teacher and 2 Helpers" is filled first, each
+  role from its own holders in fairness order, then any slots left go to whoever is next
+  regardless of role. Every count is a minimum and the maximum still caps the whole take.
+  A role nobody free holds leaves its slot empty and the group UNDERSTAFFED, rather than
+  handing the slot to somebody who cannot do the job and calling the date planned.
 """
 
 from dataclasses import dataclass, field
