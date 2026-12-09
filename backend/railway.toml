@@ -1,8 +1,10 @@
 [build]
-builder = "nixpacks"
+builder = "dockerfile"
+dockerfilePath = "Dockerfile"
 
+# No startCommand: the image's CMD owns it. Railway does not run a start command through a shell,
+# so ${PORT:-8000} would not expand there.
 [deploy]
-startCommand = "uv run uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"
 healthcheckPath = "/health"
 healthcheckTimeout = 30
 restartPolicyType = "on_failure"
