@@ -85,7 +85,16 @@ export default function AssignmentsList({
                                                     </p>
                                                     {worker && (
                                                         <p className="truncate text-xs text-muted-foreground">
-                                                            {worker.email}
+                                                            {worker.phone ? (
+                                                                <a
+                                                                    href={`tel:${worker.phone}`}
+                                                                    className="hover:underline"
+                                                                >
+                                                                    {worker.phone}
+                                                                </a>
+                                                            ) : (
+                                                                'No phone number'
+                                                            )}
                                                         </p>
                                                     )}
                                                 </div>
