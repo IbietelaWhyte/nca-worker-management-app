@@ -4,7 +4,7 @@
 # hybrid post-quantum key exchange (X25519MLKEM768) by default. The official Python image compiles
 # against the system libssl, so the suite decides which OpenSSL every outbound call (Supabase,
 # Twilio, GitHub) uses. The CI `backend-image` job fails if the image ever drops below 3.5.
-FROM python:3.13-slim-trixie
+FROM python:3.15-slim-trixie
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.5 /uv /usr/local/bin/uv
 
